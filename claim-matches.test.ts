@@ -1,0 +1,23 @@
+import assert from 'node:assert/strict';
+import { rankClaimMatches, canReviewClaim, isAvailableClaimItem } from './src/lib/claimMatches';
+import type { GuestClaimReport, LostFoundItem } from './src/types';
+
+const claim: GuestClaimReport = {id:'claim1',hotelId:'hotel_a',guestName:'Test Guest',contactInfo:'test@example.test',itemDescription:'sunglasses',approximateDateLost:'2026-11-29',suspectedLocation:'Room 506',claimStatus:'Open',createdByUid:'employee',createdByName:'Test Employee'};
+const item: LostFoundItem = {id:'item1',hotelId:'hotel_a',itemCode:'LF-TEST',category:'Eyewear',itemType:'Sunglasses',description:'Tortoiseshell frame with dark lenses',keywords:['glasses'],isSensitive:false,foundByName:'Marie',loggedByUid:'employee',loggedByName:'Test Employee',loggedDepartment:'Front Desk',dateFound:'2026-11-29',locationFound:'Guest Room 506',roomNumber:'506',storageLocationId:'loc',storageLocationName:'Cabinet',status:'Unclaimed',mediaRefs:[],retentionDays:90,retentionDeadline:'2027-02-27'};
+const other = {...item,id:'item2',roomNumber:'507',locationFound:'Guest Room 507'};
+const unrelated = {...item,id:'item3',category:'Electronics',itemType:'Phone',description:'Black mobile phone',keywords:['phone']};
+const ranked = rankClaimMatches(claim,[other,unrelated,item],'hotel_a');
+assert.deepEqual(ranked.map(m=>m.item.id),['item1','item2']);
+assert.ok(ranked[0].reasons.includes('Same reported location'));
+assert.equal(rankClaimMatches({...claim,itemDescription:'eyeglasses'},[item],'hotel_a').length,1);
+assert.equal(rankClaimMatches({...claim,itemDescription:'phone'},[item],'hotel_a').length,0);
+assert.equal(rankClaimMatches({...claim,itemDescription:'the item'},[item],'hotel_a').length,0);
+assert.equal(rankClaimMatches(claim,[{...item,hotelId:'hotel_b'}],'hotel_a').length,0);
+assert.equal(rankClaimMatches({...claim,hotelId:'hotel_b'},[item],'hotel_a').length,0);
+for (const status of ['Claimed','Shipped','Donated','Disposed','Claim Pending','Awaiting Shipment','Pending Disposal'] as const) assert.equal(isAvailableClaimItem({...item,status},'hotel_a'),false);
+assert.equal(rankClaimMatches(claim,[{...item,linkedClaimId:'another'}],'hotel_a').length,0);
+assert.equal(canReviewClaim({...claim,claimStatus:'Resolved'}),false);
+assert.equal(canReviewClaim({...claim,linkedItemId:'item1'}),false);
+assert.equal(rankClaimMatches({...claim,suspectedLocation:'',approximateDateLost:'2026-11-29'},[item],'hotel_a').length,1);
+assert.equal(rankClaimMatches(claim,[{...item,dateFound:'2026-11-28'}],'hotel_a')[0].reasons.includes('Found before reported date — verify dates'),true);
+console.log('PASS guest claim ranking, eligibility, room/date signals and tenant filtering');

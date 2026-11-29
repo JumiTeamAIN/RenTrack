@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { analyzeFoundItemWithAI } from '../lib/aiClient';
+import { canReviewClaim, isAvailableClaimItem, rankClaimMatches } from '../lib/claimMatches';
 import { UNKNOWN_FINDER, normalizeFinderName, UNKNOWN_LOCATION, normalizeFoundLocation, resolveFoundDate, parseFoundDate } from '../lib/foundRoomLabel';
 import { DEMO_SAMPLE_ASSETS } from '../lib/demoData';
 import { addDaysDateKey, formatShortDateTime, getFriendlyErrorMessage, todayDateKey } from '../lib/firebase';
@@ -126,6 +127,9 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
 
   // Guest Claim modal
   const [claimOpen, setClaimOpen] = useState(false);
+  const [reviewClaimId, setReviewClaimId] = useState<string | null>(null);
+  const reviewClaim = claims.find(c => c.id === reviewClaimId);
+  const claimMatches = useMemo(() => reviewClaim ? rankClaimMatches(reviewClaim, items, hotel.id) : [], [reviewClaim, items, hotel.id]);
   const [guestName, setGuestName] = useState('');
   const [contactInfo, setContactInfo] = useState('');
   const [claimDescription, setClaimDescription] = useState('');
@@ -410,7 +414,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
     setDispStatus('Donated');
     setDispMethod('Local Charity Partner');
     setDispReason('Retention period elapsed with no guest claim');
-    setSelectedClaimIdToLink(claims.find((c) => c.claimStatus === 'Open')?.id ?? '');
+    setSelectedClaimIdToLink('');
     setDrawerError(null);
   };
 
@@ -431,7 +435,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
     setClaimError(null);
     setSubmittingClaim(true);
     try {
-      await createGuestClaimReport({
+      const claimId = await createGuestClaimReport({
         hotelId: hotel.id,
         actor: employee,
         guestName,
@@ -442,6 +446,8 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
         additionalCharacteristics: claimExtra,
       });
       setClaimOpen(false);
+      setSubTab('claims');
+      setReviewClaimId(claimId);
       setGuestName('');
       setContactInfo('');
       setClaimDescription('');
@@ -712,7 +718,8 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
           ) : (
             <div className="divide-y divide-slate-100">
               {claims.map((claim) => {
-                const linkedItem = items.find((i) => i.id === claim.linkedItemId);
+                const linkedItem = items.find((i) => i.id === claim.linkedItemId && i.hotelId === hotel.id);
+                const matches = rankClaimMatches(claim, items, hotel.id);
                 return (
                   <div
                     key={claim.id}
@@ -741,6 +748,8 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                       <span className="text-xs font-semibold text-teal-700">
                         {claim.claimStatus}
                       </span>
+                      {matches.length > 0 && <span className="text-xs text-amber-800 font-semibold">{matches.length} possible match{matches.length === 1 ? '' : 'es'}</span>}
+                      <button type="button" onClick={() => setReviewClaimId(claim.id)} className="px-3 py-2 rounded-lg border border-teal-300 text-sm font-semibold text-teal-800 min-h-[44px] hover:bg-teal-50">Review Claim</button>
                       {linkedItem && (
                         <button
                           type="button"
@@ -756,6 +765,46 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
               })}
             </div>
           )}
+        </div>
+      )}
+
+      {reviewClaim && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/60">
+          <section role="dialog" aria-modal="true" aria-label="Guest claim review" className="w-full max-w-xl h-full overflow-y-auto bg-white border-l border-slate-200">
+            <header className="sticky top-0 bg-white z-10 p-5 border-b flex justify-between items-center">
+              <div><h2 className="font-bold text-slate-900">Guest Claim Review</h2><p className="text-xs text-slate-500">{reviewClaim.guestName} · {reviewClaim.claimStatus}</p></div>
+              <button type="button" aria-label="Close claim review" onClick={() => setReviewClaimId(null)} className="p-3"><X className="w-5 h-5"/></button>
+            </header>
+            <div className="p-5 space-y-5">
+              <div className="rounded-xl border border-slate-200 p-4 space-y-2 text-sm">
+                <p><strong>Reported item:</strong> {reviewClaim.itemDescription}</p>
+                <p><strong>Lost date:</strong> {reviewClaim.approximateDateLost}</p>
+                <p><strong>Location:</strong> {reviewClaim.suspectedLocation || 'Unknown'}</p>
+                <p><strong>Additional details:</strong> {reviewClaim.additionalCharacteristics || 'Not provided'}</p>
+                <p><strong>Contact:</strong> {reviewClaim.contactInfo}</p>
+                <p><strong>Logged by:</strong> {reviewClaim.createdByName}</p>
+              </div>
+              {canReviewClaim(reviewClaim) ? (
+                <div className="space-y-3">
+                  <h3 className="font-bold text-slate-900">Possible inventory matches ({claimMatches.length})</h3>
+                  <p className="text-sm text-slate-600">Suggestions update as inventory changes. Verify ownership independently; a similar description is not proof of ownership.</p>
+                  {claimMatches.length === 0 && <p className="text-sm text-slate-500">No suggestions yet. Check inventory manually or return when new items are logged.</p>}
+                  {claimMatches.map(({item,reasons}) => (
+                    <div key={item.id} className="rounded-xl border border-slate-200 p-3 flex gap-3">
+                      {item.isSensitive && effectiveRole === 'associate' ? <div className="w-24 h-24 shrink-0 rounded-lg bg-slate-100 flex items-center justify-center"><Lock className="w-5 h-5"/></div> :
+                        <PrivateImage hotelId={hotel.id} mediaId={item.mediaRefs?.[0]?.mediaId} accessToken={item.mediaRefs?.[0]?.accessToken} staticSamplePath={item.staticSamplePath} alt={item.itemType} className="w-24 h-24 shrink-0 object-cover rounded-lg"/>}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <p className="font-semibold text-sm">{item.itemType} · {item.itemCode}</p>
+                        <p className="text-xs text-slate-600">{item.dateFound} · {item.locationFound}</p>
+                        <p className="text-xs text-teal-800">{reasons.join(' · ')}</p>
+                        <button type="button" onClick={() => { setReviewClaimId(null); openDrawer(item); setSelectedClaimIdToLink(reviewClaim.id); }} className="text-sm font-semibold text-teal-800 min-h-[44px]">Review found item</button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : <p className="text-sm text-slate-600">This claim is no longer available for matching. Review its linked item from the claim list.</p>}
+            </div>
+          </section>
         </div>
       )}
 
@@ -1481,7 +1530,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                   onSubmit={(e) => {
                     e.preventDefault();
                     const claim = claims.find((c) => c.id === selectedClaimIdToLink);
-                    if (!claim || drawerBusy) return;
+                    if (!claim || !canReviewClaim(claim) || claim.hotelId !== hotel.id || !isAvailableClaimItem(selectedItem, hotel.id) || drawerBusy) return;
                     setDrawerBusy(true);
                     linkClaimToFoundItem({
                       hotelId: hotel.id,
@@ -1509,7 +1558,8 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                         onChange={(e) => setSelectedClaimIdToLink(e.target.value)}
                         className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm bg-white min-h-[44px]"
                       >
-                        {claims.map((c) => (
+                        <option value="">Select a verified claim</option>
+                        {claims.filter(c => c.hotelId === hotel.id && canReviewClaim(c)).map((c) => (
                           <option key={c.id} value={c.id}>
                             {c.guestName} — {c.itemDescription.slice(0, 60)}
                           </option>
@@ -1517,7 +1567,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                       </select>
                       <button
                         type="submit"
-                        disabled={drawerBusy || !selectedClaimIdToLink}
+                        disabled={drawerBusy || !selectedClaimIdToLink || !isAvailableClaimItem(selectedItem, hotel.id)}
                         className="inline-flex items-center justify-center gap-2 w-full py-3 rounded-xl bg-teal-600 text-white text-sm font-semibold min-h-[48px]"
                       >
                         <Link2 className="w-4 h-4" />
