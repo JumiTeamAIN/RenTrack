@@ -104,6 +104,8 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
   const [isSensitive, setIsSensitive] = useState(false);
   const [specialHandling, setSpecialHandling] = useState('');
   const [foundByName, setFoundByName] = useState(employee.displayName);
+  const finderEditedRef = useRef(false);
+  const [finderSuggested, setFinderSuggested] = useState(false);
   const [dateFound, setDateFound] = useState(todayDateKey());
   const [timeFound, setTimeFound] = useState('');
   const [locationFound, setLocationFound] = useState('');
@@ -180,6 +182,8 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
     setIsSensitive(false);
     setSpecialHandling('');
     setFoundByName(employee.displayName);
+    finderEditedRef.current = false;
+    setFinderSuggested(false);
     setDateFound(todayDateKey());
     setTimeFound('');
     setLocationFound('');
@@ -221,6 +225,11 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
         setCharacteristics(result.distinguishingCharacteristics);
         setDescription(result.summary);
         setKeywordsText(result.keywords.join(', '));
+        if (!finderEditedRef.current) {
+          const suggestion = result.foundByName?.trim();
+          setFoundByName(suggestion || employee.displayName);
+          setFinderSuggested(Boolean(suggestion));
+        }
         const roomDetected = Boolean(result.roomNumber && result.locationFound);
         if (roomDetected && !locationEditedRef.current && !roomNumber && !locationFound) {
           setRoomNumber((current) => current || result.roomNumber || '');
@@ -959,9 +968,10 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                     required
                     maxLength={120}
                     value={foundByName}
-                    onChange={(e) => setFoundByName(e.target.value)}
+                    onChange={(e) => { finderEditedRef.current = true; setFinderSuggested(false); setFoundByName(e.target.value); }}
                     className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
                   />
+                  <p className="mt-1 text-xs text-slate-600">{finderSuggested ? 'AI suggested this finder from the photographed tag. Verify or edit before saving.' : 'Enter the employee who physically found the item.'} Logged By is recorded separately from your signed-in account.</p>
                 </div>
 
                 <div>
