@@ -6,6 +6,7 @@ import {
   Timestamp,
   updateDoc,
   writeBatch,
+  runTransaction,
 } from 'firebase/firestore';
 import {
   addDaysDateKey,
@@ -687,6 +688,32 @@ export async function createLostFoundItem(params: {
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `hotels/${params.hotel.id}/lost_found/${id}`);
   }
+}
+
+// Attach one photo at a time, preserving old references even if a legacy image is missing.
+export async function attachLostFoundPhoto(params: {
+  hotelId: string; itemId: string; media: MediaRef; actor: EmployeeRecord;
+}): Promise<MediaRef[]> {
+  const {hotelId, itemId, media, actor} = params;
+  if (actor.hotelId !== hotelId || actor.status !== 'active') throw new Error('Active property membership required.');
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(media.mediaId) || !/^[a-f0-9]{48}$/.test(media.accessToken)) throw new Error('Invalid uploaded photo reference.');
+  const ref = doc(db, 'hotels', hotelId, 'lost_found', itemId);
+  const auditId = 'photo_' + media.mediaId;
+  return runTransaction(db, async transaction => {
+    const snapshot = await transaction.get(ref);
+    if (!snapshot.exists()) throw new Error('Found item no longer exists.');
+    const item = snapshot.data() as LostFoundItem;
+    if (item.hotelId !== hotelId || item.id !== itemId || ['Claimed','Shipped','Donated','Disposed'].includes(item.status)) throw new Error('Photos can only be attached to active found items.');
+    if (item.isSensitive && actor.role === 'associate') throw new Error('A manager must attach photos to sensitive items.');
+    const previous = item.mediaRefs ?? [];
+    if (previous.some(p => p.mediaId === media.mediaId)) return previous;
+    if (previous.length >= 5) throw new Error('This item already has five photo references.');
+    const next = [media, ...previous];
+    const audit = buildAuditLogEntry({hotelId, entityType:'lost_found', entityId:itemId, action:'photo_attached', actor, summary:'Attached photo to ' + item.itemCode + ' (previous photo references preserved)'});
+    transaction.update(ref, {mediaRefs:next, updatedAt:serverTimestamp()});
+    transaction.set(doc(db,'hotels',hotelId,'audit_logs',auditId), {...audit.data,id:auditId});
+    return next;
+  });
 }
 
 export async function transferLostFoundLocation(params: {
