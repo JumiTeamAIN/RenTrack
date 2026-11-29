@@ -83,6 +83,76 @@ async function scenario(role: 'associate' | 'manager' | 'hotel_admin', options: 
   }
 }
 
+async function intakeScenario(role: 'associate' | 'manager' | 'hotel_admin', options: {
+  label: string; allowed: boolean; unknown?: boolean; crossProperty?: boolean;
+  deactivated?: boolean; unverified?: boolean; wrongActor?: boolean; badAudit?: boolean;
+  injectedRelease?: boolean; noPhoto?: boolean;
+}) {
+  const hotelId = 'intake_' + options.label;
+  const memberHotel = options.crossProperty ? 'other_' + options.label : hotelId;
+  const uid = 'intake_uid_' + options.label;
+  const email = uid + '@example.test';
+  const id = 'lf_' + options.label;
+  const auditId = 'aud_intake_' + options.label;
+  const base = 'hotels/' + hotelId;
+  const now = Timestamp.now();
+  await adminDb.doc(base).set({ id: hotelId, signatureRequiredForRelease: true });
+  await adminDb.doc('hotels/' + memberHotel + '/employees/' + uid).set({
+    uid, hotelId: memberHotel, email, displayName: 'Test Employee', department: 'Front Desk',
+    role, status: options.deactivated ? 'deactivated' : 'active', createdAt: now, updatedAt: now,
+  });
+  const client = initializeApp({ projectId, apiKey: 'fake-emulator-key', appId: 'test-app' }, 'intake_' + options.label);
+  const db = getFirestore(client);
+  connectFirestoreEmulator(db, host, Number(port), { mockUserToken: {
+    sub: uid, email, email_verified: !options.unverified,
+    firebase: { sign_in_provider: 'password', identities: {} },
+  } });
+  try {
+    const ref = doc(db, base + '/lost_found/' + id);
+    const batch = writeBatch(db);
+    batch.set(ref, {
+      id, hotelId, itemCode: 'LF-20261129-TEST', category: 'Eyewear', itemType: 'Sunglasses',
+      color: 'Tortoiseshell', distinguishingCharacteristics: 'Dark lenses and metal rivets',
+      description: 'A pair of tortoiseshell sunglasses.', keywords: ['sunglasses', 'eyewear', 'glasses'],
+      isSensitive: false, foundByName: options.unknown ? 'Unknown' : 'Marie',
+      loggedByUid: options.wrongActor ? 'someone_else' : uid, loggedByName: 'Test Employee',
+      loggedDepartment: 'Front Desk', dateFound: '2026-11-29',
+      locationFound: options.unknown ? 'Unknown' : 'Guest Room 506',
+      ...(options.unknown ? {} : { roomNumber: '506' }),
+      storageLocationId: 'loc_cabinet', storageLocationName: 'Front Desk Cabinet A',
+      condition: 'Good', status: 'Unclaimed',
+      mediaRefs: options.noPhoto ? [] : [{ mediaId: 'test-media', accessToken: 'test-token' }],
+      retentionDays: 90, retentionDeadline: '2027-02-27',
+      ...(options.injectedRelease ? { releasedByUid: uid, releasedAt: serverTimestamp() } : {}),
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, base + '/audit_logs/' + auditId), {
+      id: auditId, hotelId, entityType: 'lost_found', entityId: id,
+      action: 'created', actorUid: uid, actorName: 'Test Employee',
+      actorRole: options.badAudit ? 'invalid_role' : role, actorDepartment: 'Front Desk',
+      summary: 'Logged LF-20261129-TEST (Eyewear) stored at Front Desk Cabinet A',
+      createdAt: serverTimestamp(),
+    });
+    if (options.allowed) {
+      await batch.commit();
+      const saved = (await getDoc(ref)).data();
+      assert.equal(saved?.foundByName, options.unknown ? 'Unknown' : 'Marie');
+      assert.equal(saved?.locationFound, options.unknown ? 'Unknown' : 'Guest Room 506');
+      assert.equal(saved?.loggedByUid, uid);
+      assert.equal(saved?.mediaRefs.length, options.noPhoto ? 0 : 1);
+      assert.equal((await adminDb.doc(base + '/audit_logs/' + auditId).get()).exists, true);
+    } else {
+      await assert.rejects(batch.commit(), (error: any) => error?.code === 'permission-denied');
+      assert.equal((await adminDb.doc(base + '/lost_found/' + id).get()).exists, false);
+      assert.equal((await adminDb.doc(base + '/audit_logs/' + auditId).get()).exists, false);
+    }
+    console.log('PASS lost-found intake', options.label);
+  } finally {
+    await terminate(db);
+    await deleteApp(client);
+  }
+}
+
 try {
   for (const role of ['associate', 'manager', 'hotel_admin'] as const) {
     await scenario(role, { allowed: true, label: role });
@@ -96,6 +166,17 @@ try {
   await scenario('hotel_admin', { allowed: false, label: 'unrelated_field_change', extraField: true });
   await scenario('associate', { allowed: false, label: 'wrong_actor', wrongActor: true });
   await scenario('associate', { allowed: false, label: 'audit_batch_rejected', auditRoleMismatch: true });
+  for (const role of ['associate', 'manager', 'hotel_admin'] as const) {
+    await intakeScenario(role, { label: role, allowed: true });
+  }
+  await intakeScenario('associate', { label: 'unknown', allowed: true, unknown: true });
+  await intakeScenario('associate', { label: 'manual_no_photo', allowed: true, noPhoto: true });
+  await intakeScenario('associate', { label: 'cross_property', allowed: false, crossProperty: true });
+  await intakeScenario('associate', { label: 'deactivated', allowed: false, deactivated: true });
+  await intakeScenario('associate', { label: 'unverified', allowed: false, unverified: true });
+  await intakeScenario('associate', { label: 'wrong_actor', allowed: false, wrongActor: true });
+  await intakeScenario('hotel_admin', { label: 'preloaded_release', allowed: false, injectedRelease: true });
+  await intakeScenario('associate', { label: 'invalid_audit', allowed: false, badAudit: true });
 } finally {
   await deleteAdmin(adminApp);
 }
