@@ -1,0 +1,791 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Health / Connection Verification Document
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Primitives
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateKey(val) {
+      return val is string && val.size() >= 8 && val.size() <= 12 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidEmail(val) {
+      return val is string && val.size() >= 3 && val.size() <= 254 && val.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+    }
+
+    function isStringBounded(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidRole(role) {
+      return role in ['hotel_admin', 'manager', 'associate'];
+    }
+
+    // -------------------------------------------------------------------------
+    // Hotel Membership & RBAC Helpers (Master Gate: /hotels/{hotelId}/employees/{uid})
+    // -------------------------------------------------------------------------
+    function employeePath(hotelId, uid) {
+      return /databases/$(database)/documents/hotels/$(hotelId)/employees/$(uid);
+    }
+
+    function hotelPath(hotelId) {
+      return /databases/$(database)/documents/hotels/$(hotelId);
+    }
+
+    function isActiveEmployee(hotelId) {
+      return isEmailVerified()
+        && exists(employeePath(hotelId, request.auth.uid))
+        && get(employeePath(hotelId, request.auth.uid)).data.status == 'active';
+    }
+
+    function employeeRole(hotelId) {
+      return get(employeePath(hotelId, request.auth.uid)).data.role;
+    }
+
+    function isHotelAdmin(hotelId) {
+      return isActiveEmployee(hotelId) && employeeRole(hotelId) == 'hotel_admin';
+    }
+
+    function isManagerOrAdmin(hotelId) {
+      return isActiveEmployee(hotelId) && (employeeRole(hotelId) == 'hotel_admin' || employeeRole(hotelId) == 'manager');
+    }
+
+    function isDemoOwner(hotelId) {
+      return isEmailVerified()
+        && exists(hotelPath(hotelId))
+        && get(hotelPath(hotelId)).data.isDemo == true
+        && get(hotelPath(hotelId)).data.ownerUid == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // Validation Blueprints
+    // -------------------------------------------------------------------------
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'activeHotelId', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && isValidEmail(data.email)
+        && isStringBounded(data.displayName, 1, 120)
+        && (!data.keys().hasAny(['activeHotelId']) || data.activeHotelId == '' || isValidId(data.activeHotelId))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserMembership(data, hotelId) {
+      return data.keys().hasAll(['hotelId', 'hotelName', 'role', 'department', 'status', 'isDemo', 'joinedAt'])
+        && data.keys().hasOnly(['hotelId', 'hotelName', 'role', 'department', 'status', 'isDemo', 'joinedAt'])
+        && data.hotelId == hotelId
+        && isValidId(data.hotelId)
+        && isStringBounded(data.hotelName, 1, 140)
+        && isValidRole(data.role)
+        && isStringBounded(data.department, 1, 80)
+        && data.status in ['active', 'deactivated']
+        && data.isDemo is bool
+        && data.joinedAt is timestamp;
+    }
+
+    function isValidHotel(data, hotelId) {
+      return data.keys().hasAll([
+          'id', 'name', 'address', 'timezone', 'brandColor', 'isDemo', 'ownerUid',
+          'departments', 'itemCategories', 'defaultRetentionDays', 'categoryRetentionDays',
+          'signatureRequiredForRelease', 'notificationEmailEnabled',
+          'aiModel', 'aiMonthlyLimit', 'aiEnabled', 'aiUsageMonthKey', 'aiUsageCount',
+          'subscriptionTier', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'address', 'timezone', 'brandColor', 'isDemo', 'ownerUid',
+          'departments', 'itemCategories', 'defaultRetentionDays', 'categoryRetentionDays',
+          'signatureRequiredForRelease', 'notificationEmailEnabled',
+          'aiModel', 'aiMonthlyLimit', 'aiEnabled', 'aiUsageMonthKey', 'aiUsageCount',
+          'subscriptionTier', 'createdAt', 'updatedAt'
+        ])
+        && data.id == hotelId
+        && isValidId(data.id)
+        && isStringBounded(data.name, 1, 140)
+        && isStringBounded(data.address, 0, 300)
+        && isStringBounded(data.timezone, 1, 80)
+        && data.brandColor is string && data.brandColor.size() <= 20 && data.brandColor.matches('^#[0-9A-Fa-f]{6}$')
+        && data.isDemo is bool
+        && isValidId(data.ownerUid)
+        && data.departments is list && data.departments.size() >= 1 && data.departments.size() <= 30 && data.departments[0] is string
+        && data.itemCategories is list && data.itemCategories.size() >= 1 && data.itemCategories.size() <= 30 && data.itemCategories[0] is string
+        && data.defaultRetentionDays is int && data.defaultRetentionDays >= 7 && data.defaultRetentionDays <= 730
+        && data.categoryRetentionDays is map
+        && data.signatureRequiredForRelease is bool
+        && data.notificationEmailEnabled is bool
+        && data.aiModel in ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-4-neon']
+        && data.aiMonthlyLimit is int && data.aiMonthlyLimit >= 0 && data.aiMonthlyLimit <= 100000
+        && data.aiEnabled is bool
+        && isStringBounded(data.aiUsageMonthKey, 4, 10)
+        && data.aiUsageCount is int && data.aiUsageCount >= 0
+        && data.subscriptionTier in ['trial', 'starter', 'professional', 'enterprise']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmployee(data, hotelId, employeeUid) {
+      return data.keys().hasAll(['uid', 'hotelId', 'email', 'displayName', 'role', 'department', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'hotelId', 'email', 'displayName', 'role', 'department', 'status', 'invitedByUid', 'inviteId', 'createdAt', 'updatedAt'])
+        && data.uid == employeeUid
+        && isValidId(data.uid)
+        && data.hotelId == hotelId
+        && isValidId(data.hotelId)
+        && isValidEmail(data.email)
+        && isStringBounded(data.displayName, 1, 120)
+        && isValidRole(data.role)
+        && isStringBounded(data.department, 1, 80)
+        && data.status in ['active', 'deactivated']
+        && (!data.keys().hasAny(['invitedByUid']) || isValidId(data.invitedByUid))
+        && (!data.keys().hasAny(['inviteId']) || isValidId(data.inviteId))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvite(data, hotelId, inviteId) {
+      return data.keys().hasAll(['id', 'hotelId', 'hotelName', 'email', 'role', 'department', 'status', 'invitedByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'hotelId', 'hotelName', 'email', 'displayName', 'role', 'department', 'status', 'invitedByUid', 'invitedByName', 'createdAt', 'updatedAt'])
+        && data.id == inviteId
+        && isValidId(data.id)
+        && data.hotelId == hotelId
+        && isValidId(data.hotelId)
+        && isStringBounded(data.hotelName, 1, 140)
+        && isValidEmail(data.email)
+        && (!data.keys().hasAny(['displayName']) || isStringBounded(data.displayName, 0, 120))
+        && isValidRole(data.role)
+        && isStringBounded(data.department, 1, 80)
+        && data.status in ['pending', 'accepted', 'revoked']
+        && isValidId(data.invitedByUid)
+        && (!data.keys().hasAny(['invitedByName']) || isStringBounded(data.invitedByName, 0, 120))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStorageLocation(data, hotelId, locationId) {
+      return data.keys().hasAll(['id', 'hotelId', 'name', 'code', 'zone', 'isRestricted', 'active', 'qrPayload', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'hotelId', 'name', 'code', 'zone', 'isRestricted', 'active', 'qrPayload', 'createdAt', 'updatedAt'])
+        && data.id == locationId
+        && isValidId(data.id)
+        && data.hotelId == hotelId
+        && isValidId(data.hotelId)
+        && isStringBounded(data.name, 1, 120)
+        && isStringBounded(data.code, 1, 40)
+        && isStringBounded(data.zone, 1, 80)
+        && data.isRestricted is bool
+        && data.active is bool
+        && isStringBounded(data.qrPayload, 1, 256)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPackage(data, hotelId, packageId) {
+      return data.keys().hasAll([
+          'id', 'hotelId', 'packageCode', 'recipientName', 'recipientType', 'carrier',
+          'packageCount', 'condition', 'storageLocationId', 'storageLocationName', 'status',
+          'aiExtracted', 'barcodeDetected', 'receivedByUid', 'receivedByName',
+          'receivedDepartment', 'receivedDateKey', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'hotelId', 'packageCode', 'recipientName', 'recipientType', 'roomNumber',
+          'trackingNumber', 'trackingNormalized', 'carrier', 'senderOrMerchant', 'deliveryInfo',
+          'packageCount', 'condition', 'notes', 'storageLocationId', 'storageLocationName',
+          'status', 'aiExtracted', 'aiConfidenceNotes', 'barcodeDetected', 'mediaId',
+          'mediaAccessToken', 'staticSamplePath', 'receivedByUid', 'receivedByName',
+          'receivedDepartment', 'receivedDateKey', 'releasedByUid', 'releasedByName',
+          'releasedToName', 'releaseVerification', 'releaseSignatureData', 'releasedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id == packageId
+        && isValidId(data.id)
+        && data.hotelId == hotelId
+        && isValidId(data.hotelId)
+        && isStringBounded(data.packageCode, 1, 64)
+        && isStringBounded(data.recipientName, 1, 160)
+        && data.recipientType in ['guest', 'future_guest', 'employee', 'department', 'group', 'other']
+        && (!data.keys().hasAny(['roomNumber']) || isStringBounded(data.roomNumber, 0, 32))
+        && (!data.keys().hasAny(['trackingNumber']) || isStringBounded(data.trackingNumber, 0, 120))
+        && (!data.keys().hasAny(['trackingNormalized']) || isStringBounded(data.trackingNormalized, 0, 120))
+        && data.carrier in ['UPS', 'FedEx', 'USPS', 'DHL', 'Amazon', 'Other']
+        && (!data.keys().hasAny(['senderOrMerchant']) || isStringBounded(data.senderOrMerchant, 0, 160))
+        && (!data.keys().hasAny(['deliveryInfo']) || isStringBounded(data.deliveryInfo, 0, 300))
+        && data.packageCount is int && data.packageCount >= 1 && data.packageCount <= 999
+        && data.condition in ['Good', 'Damaged', 'Wet', 'Opened', 'Fragile']
+        && (!data.keys().hasAny(['notes']) || isStringBounded(data.notes, 0, 1000))
+        && isValidId(data.storageLocationId)
+        && isStringBounded(data.storageLocationName, 1, 120)
+        && data.status in ['Received', 'Awaiting Pickup', 'Transferred', 'Collected', 'Returned to Sender', 'Exception / Investigation']
+        && data.aiExtracted is bool
+        && (!data.keys().hasAny(['aiConfidenceNotes']) || isStringBounded(data.aiConfidenceNotes, 0, 400))
+        && data.barcodeDetected is bool
+        && (!data.keys().hasAny(['mediaId']) || isStringBounded(data.mediaId, 0, 128))
+        && (!data.keys().hasAny(['mediaAccessToken']) || isStringBounded(data.mediaAccessToken, 0, 128))
+        && (!data.keys().hasAny(['staticSamplePath']) || isStringBounded(data.staticSamplePath, 0, 200))
+        && isValidId(data.receivedByUid)
+        && isStringBounded(data.receivedByName, 1, 120)
+        && isStringBounded(data.receivedDepartment, 1, 80)
+        && isValidDateKey(data.receivedDateKey)
+        && (!data.keys().hasAny(['releasedByUid']) || isValidId(data.releasedByUid))
+        && (!data.keys().hasAny(['releasedByName']) || isStringBounded(data.releasedByName, 0, 120))
+        && (!data.keys().hasAny(['releasedToName']) || isStringBounded(data.releasedToName, 0, 160))
+        && (!data.keys().hasAny(['releaseVerification']) || isStringBounded(data.releaseVerification, 0, 160))
+        && (!data.keys().hasAny(['releaseSignatureData']) || isStringBounded(data.releaseSignatureData, 0, 60000))
+        && (!data.keys().hasAny(['releasedAt']) || data.releasedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLostFound(data, hotelId, itemId) {
+      return data.keys().hasAll([
+          'id', 'hotelId', 'itemCode', 'category', 'itemType', 'description', 'keywords',
+          'isSensitive', 'foundByName', 'loggedByUid', 'loggedByName', 'loggedDepartment',
+          'dateFound', 'locationFound', 'storageLocationId', 'storageLocationName', 'status',
+          'mediaRefs', 'retentionDays', 'retentionDeadline', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'hotelId', 'itemCode', 'category', 'itemType', 'color', 'brand',
+          'distinguishingCharacteristics', 'description', 'keywords', 'isSensitive',
+          'foundByName', 'loggedByUid', 'loggedByName', 'loggedDepartment',
+          'dateFound', 'timeFound', 'locationFound', 'roomNumber', 'storageLocationId',
+          'storageLocationName', 'condition', 'additionalDetails', 'notes', 'specialHandling',
+          'status', 'mediaRefs', 'staticSamplePath', 'retentionDays', 'retentionDeadline',
+          'linkedClaimId', 'releasedByUid', 'releasedByName', 'releasedToName',
+          'releaseVerificationMethod', 'releaseMethod', 'releaseSignatureData', 'releasedAt',
+          'dispositionApprovedByUid', 'dispositionApprovedByName', 'dispositionApprovedAt',
+          'dispositionReason', 'dispositionMethod', 'createdAt', 'updatedAt'
+        ])
+        && data.id == itemId
+        && isValidId(data.id)
+        && data.hotelId == hotelId
+        && isValidId(data.hotelId)
+        && isStringBounded(data.itemCode, 1, 64)
+        && isStringBounded(data.category, 1, 80)
+        && isStringBounded(data.itemType, 1, 120)
+        && (!data.keys().hasAny(['color']) || isStringBounded(data.color, 0, 80))
+        && (!data.keys().hasAny(['brand']) || isStringBounded(data.brand, 0, 100))
+        && (!data.keys().hasAny(['distinguishingCharacteristics']) || isStringBounded(data.distinguishingCharacteristics, 0, 400))
+        && isStringBounded(data.description, 1, 1000)
+        && data.keywords is list && data.keywords.size() <= 20 && (data.keywords.size() == 0 || data.keywords[0] is string)
+        && data.isSensitive is bool
+        && isStringBounded(data.foundByName, 1, 120)
+        && isValidId(data.loggedByUid)
+        && isStringBounded(data.loggedByName, 1, 120)
+        && isStringBounded(data.loggedDepartment, 1, 80)
+        && isValidDateKey(data.dateFound)
+        && (!data.keys().hasAny(['timeFound']) || isStringBounded(data.timeFound, 0, 10))
+        && isStringBounded(data.locationFound, 1, 160)
+        && (!data.keys().hasAny(['roomNumber']) || isStringBounded(data.roomNumber, 0, 32))
+        && isValidId(data.storageLocationId)
+        && isStringBounded(data.storageLocationName, 1, 120)
+        && (!data.keys().hasAny(['condition']) || isStringBounded(data.condition, 0, 100))
+        && (!data.keys().hasAny(['additionalDetails']) || isStringBounded(data.additionalDetails, 0, 600))
+        && (!data.keys().hasAny(['notes']) || isStringBounded(data.notes, 0, 1000))
+        && (!data.keys().hasAny(['specialHandling']) || isStringBounded(data.specialHandling, 0, 300))
+        && data.status in [
+          'Unclaimed', 'Potential Match', 'Claim Pending', 'Claimed',
+          'Awaiting Shipment', 'Shipped', 'Pending Disposal', 'Donated', 'Disposed', 'Transferred'
+        ]
+        && data.mediaRefs is list && data.mediaRefs.size() <= 5 && (data.mediaRefs.size() == 0 || data.mediaRefs[0] is map)
+        && (!data.keys().hasAny(['staticSamplePath']) || isStringBounded(data.staticSamplePath, 0, 200))
+        && data.retentionDays is int && data.retentionDays >= 1 && data.retentionDays <= 730
+        && isValidDateKey(data.retentionDeadline)
+        && (!data.keys().hasAny(['linkedClaimId']) || isStringBounded(data.linkedClaimId, 0, 128))
+        && (!data.keys().hasAny(['releasedByUid']) || isValidId(data.releasedByUid))
+        && (!data.keys().hasAny(['releasedByName']) || isStringBounded(data.releasedByName, 0, 120))
+        && (!data.keys().hasAny(['releasedToName']) || isStringBounded(data.releasedToName, 0, 160))
+        && (!data.keys().hasAny(['releaseVerificationMethod']) || isStringBounded(data.releaseVerificationMethod, 0, 160))
+        && (!data.keys().hasAny(['releaseMethod']) || isStringBounded(data.releaseMethod, 0, 80))
+        && (!data.keys().hasAny(['releaseSignatureData']) || isStringBounded(data.releaseSignatureData, 0, 60000))
+        && (!data.keys().hasAny(['releasedAt']) || data.releasedAt is timestamp)
+        && (!data.keys().hasAny(['dispositionApprovedByUid']) || isValidId(data.dispositionApprovedByUid))
+        && (!data.keys().hasAny(['dispositionApprovedByName']) || isStringBounded(data.dispositionApprovedByName, 0, 120))
+        && (!data.keys().hasAny(['dispositionApprovedAt']) || data.dispositionApprovedAt is timestamp)
+        && (!data.keys().hasAny(['dispositionReason']) || isStringBounded(data.dispositionReason, 0, 400))
+        && (!data.keys().hasAny(['dispositionMethod']) || isStringBounded(data.dispositionMethod, 0, 100))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGuestClaim(data, hotelId, claimId) {
+      return data.keys().hasAll([
+          'id', 'hotelId', 'guestName', 'contactInfo', 'itemDescription',
+          'approximateDateLost', 'claimStatus', 'createdByUid', 'createdByName',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'hotelId', 'guestName', 'contactInfo', 'itemDescription',
+          'approximateDateLost', 'suspectedLocation', 'additionalCharacteristics',
+          'claimStatus', 'linkedItemId', 'createdByUid', 'createdByName',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id == claimId
+        && isValidId(data.id)
+        && data.hotelId == hotelId
+        && isValidId(data.hotelId)
+        && isStringBounded(data.guestName, 1, 160)
+        && isStringBounded(data.contactInfo, 1, 200)
+        && isStringBounded(data.itemDescription, 1, 800)
+        && isValidDateKey(data.approximateDateLost)
+        && (!data.keys().hasAny(['suspectedLocation']) || isStringBounded(data.suspectedLocation, 0, 160))
+        && (!data.keys().hasAny(['additionalCharacteristics']) || isStringBounded(data.additionalCharacteristics, 0, 500))
+        && data.claimStatus in ['Open', 'Potential Match', 'Matched', 'Resolved', 'Closed']
+        && (!data.keys().hasAny(['linkedItemId']) || isStringBounded(data.linkedItemId, 0, 128))
+        && isValidId(data.createdByUid)
+        && isStringBounded(data.createdByName, 1, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data, hotelId, logId) {
+      return data.keys().hasAll([
+          'id', 'hotelId', 'entityType', 'entityId', 'action',
+          'actorUid', 'actorName', 'actorRole', 'actorDepartment', 'summary', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'hotelId', 'entityType', 'entityId', 'action',
+          'actorUid', 'actorName', 'actorRole', 'actorDepartment', 'summary', 'createdAt'
+        ])
+        && data.id == logId
+        && isValidId(data.id)
+        && data.hotelId == hotelId
+        && isValidId(data.hotelId)
+        && data.entityType in ['package', 'lost_found', 'guest_claim', 'storage_location', 'employee', 'hotel', 'ai_usage']
+        && isStringBounded(data.entityId, 1, 128)
+        && isStringBounded(data.action, 1, 64)
+        && isValidId(data.actorUid)
+        && isStringBounded(data.actorName, 1, 120)
+        && isValidRole(data.actorRole)
+        && isStringBounded(data.actorDepartment, 1, 80)
+        && isStringBounded(data.summary, 1, 400)
+        && data.createdAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // User Profiles & Memberships (Strict Owner-Only PII)
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isEmailVerified() && request.auth.uid == userId && isValidId(userId);
+      allow list: if false;
+      allow create: if isEmailVerified()
+        && request.auth.uid == userId
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isEmailVerified()
+        && request.auth.uid == userId
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'activeHotelId', 'updatedAt']);
+      allow delete: if false;
+
+      match /memberships/{hotelId} {
+        allow get: if isEmailVerified() && request.auth.uid == userId && isValidId(hotelId);
+        allow list: if isEmailVerified() && request.auth.uid == userId;
+        allow create: if isEmailVerified()
+          && request.auth.uid == userId
+          && isValidId(hotelId)
+          && isValidUserMembership(incoming(), hotelId)
+          && incoming().joinedAt == request.time
+          && existsAfter(employeePath(hotelId, userId));
+        allow update: if isEmailVerified()
+          && request.auth.uid == userId
+          && isValidId(hotelId)
+          && isValidUserMembership(incoming(), hotelId)
+          && incoming().hotelId == existing().hotelId
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['hotelName', 'role', 'department', 'status']);
+        allow delete: if isEmailVerified() && request.auth.uid == userId && isValidId(hotelId);
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Group Query for Pending Invites Matching User's Verified Email
+    // -------------------------------------------------------------------------
+    match /{path=**}/invites/{inviteId} {
+      allow list: if isEmailVerified()
+        && resource.data.email == request.auth.token.email.lower()
+        && resource.data.status == 'pending';
+    }
+
+    // -------------------------------------------------------------------------
+    // Hotels & Property-Isolated Subcollections
+    // -------------------------------------------------------------------------
+    match /hotels/{hotelId} {
+      allow get: if isValidId(hotelId)
+        && (
+          isActiveEmployee(hotelId)
+          || (isEmailVerified() && hotelId == ('demo_' + request.auth.uid))
+        );
+      allow list: if false;
+
+      // Creating a new property atomically creates the owner's hotel_admin employee doc
+      allow create: if isEmailVerified()
+        && isValidId(hotelId)
+        && isValidHotel(incoming(), hotelId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(employeePath(hotelId, request.auth.uid));
+
+      allow update: if isValidId(hotelId)
+        && isValidHotel(incoming(), hotelId)
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().isDemo == existing().isDemo
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isHotelAdmin(hotelId)
+          || (
+            isActiveEmployee(hotelId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['aiUsageCount', 'aiUsageMonthKey', 'updatedAt'])
+            && (
+              (incoming().aiUsageMonthKey == existing().aiUsageMonthKey && incoming().aiUsageCount == existing().aiUsageCount + 1)
+              || (incoming().aiUsageMonthKey != existing().aiUsageMonthKey && incoming().aiUsageCount == 1)
+            )
+          )
+        );
+
+      allow delete: if isValidId(hotelId) && isDemoOwner(hotelId);
+
+      // Employees (Authoritative RBAC Roster)
+      match /employees/{employeeUid} {
+        allow get: if isValidId(hotelId)
+          && isValidId(employeeUid)
+          && (
+            isActiveEmployee(hotelId)
+            || (isEmailVerified() && employeeUid == request.auth.uid)
+          );
+        allow list: if isEmailVerified()
+          && exists(employeePath(hotelId, request.auth.uid))
+          && get(employeePath(hotelId, request.auth.uid)).data.status == 'active'
+          && resource.data.hotelId == hotelId;
+
+        allow create: if isEmailVerified()
+          && isValidId(hotelId)
+          && isValidId(employeeUid)
+          && isValidEmployee(incoming(), hotelId, employeeUid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            // Case 1: Bootstrapping a new hotel by its owner
+            (
+              employeeUid == request.auth.uid
+              && incoming().role == 'hotel_admin'
+              && incoming().status == 'active'
+              && getAfter(hotelPath(hotelId)).data.ownerUid == request.auth.uid
+            )
+            // Case 2: Accepting a valid pending invite for the verified user email
+            || (
+              employeeUid == request.auth.uid
+              && incoming().keys().hasAny(['inviteId'])
+              && exists(/databases/$(database)/documents/hotels/$(hotelId)/invites/$(incoming().inviteId))
+              && get(/databases/$(database)/documents/hotels/$(hotelId)/invites/$(incoming().inviteId)).data.email == request.auth.token.email.lower()
+              && get(/databases/$(database)/documents/hotels/$(hotelId)/invites/$(incoming().inviteId)).data.status == 'pending'
+              && incoming().role == get(/databases/$(database)/documents/hotels/$(hotelId)/invites/$(incoming().inviteId)).data.role
+              && incoming().department == get(/databases/$(database)/documents/hotels/$(hotelId)/invites/$(incoming().inviteId)).data.department
+              && incoming().status == 'active'
+            )
+            // Case 3: Active Hotel Admin adding/pre-registering an employee
+            || isHotelAdmin(hotelId)
+          );
+
+        allow update: if isValidId(hotelId)
+          && isValidId(employeeUid)
+          && isValidEmployee(incoming(), hotelId, employeeUid)
+          && incoming().uid == existing().uid
+          && incoming().hotelId == existing().hotelId
+          && incoming().email == existing().email
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (isHotelAdmin(hotelId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'department', 'status', 'updatedAt']))
+            || (
+              isActiveEmployee(hotelId)
+              && employeeUid == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isValidId(hotelId) && isValidId(employeeUid) && isDemoOwner(hotelId) && employeeUid != request.auth.uid;
+      }
+
+      // Invites
+      match /invites/{inviteId} {
+        allow get: if isValidId(hotelId) && isValidId(inviteId) && (
+          isHotelAdmin(hotelId)
+          || (isEmailVerified() && existing().email == request.auth.token.email.lower())
+        );
+        allow list: if isEmailVerified()
+          && exists(employeePath(hotelId, request.auth.uid))
+          && get(employeePath(hotelId, request.auth.uid)).data.role == 'hotel_admin'
+          && get(employeePath(hotelId, request.auth.uid)).data.status == 'active'
+          && resource.data.hotelId == hotelId;
+
+        allow create: if isValidId(hotelId)
+          && isValidId(inviteId)
+          && isHotelAdmin(hotelId)
+          && isValidInvite(incoming(), hotelId, inviteId)
+          && incoming().invitedByUid == request.auth.uid
+          && incoming().status == 'pending'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(hotelId)
+          && isValidId(inviteId)
+          && isValidInvite(incoming(), hotelId, inviteId)
+          && incoming().id == existing().id
+          && incoming().hotelId == existing().hotelId
+          && incoming().email == existing().email
+          && incoming().invitedByUid == existing().invitedByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (isHotelAdmin(hotelId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'role', 'department', 'updatedAt']))
+            || (
+              isEmailVerified()
+              && existing().email == request.auth.token.email.lower()
+              && existing().status == 'pending'
+              && incoming().status == 'accepted'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isValidId(hotelId) && isValidId(inviteId) && (isHotelAdmin(hotelId) || isDemoOwner(hotelId));
+      }
+
+      // Storage Locations
+      match /storage_locations/{locationId} {
+        allow get: if isValidId(hotelId) && isValidId(locationId) && isActiveEmployee(hotelId);
+        allow list: if isEmailVerified()
+          && exists(employeePath(hotelId, request.auth.uid))
+          && get(employeePath(hotelId, request.auth.uid)).data.status == 'active'
+          && resource.data.hotelId == hotelId;
+
+        allow create: if isValidId(hotelId)
+          && isValidId(locationId)
+          && isHotelAdmin(hotelId)
+          && isValidStorageLocation(incoming(), hotelId, locationId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(hotelId)
+          && isValidId(locationId)
+          && isHotelAdmin(hotelId)
+          && isValidStorageLocation(incoming(), hotelId, locationId)
+          && incoming().id == existing().id
+          && incoming().hotelId == existing().hotelId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'code', 'zone', 'isRestricted', 'active', 'qrPayload', 'updatedAt']);
+
+        allow delete: if isValidId(hotelId) && isValidId(locationId) && isDemoOwner(hotelId);
+      }
+
+      // Packages
+      match /packages/{packageId} {
+        allow get: if isValidId(hotelId) && isValidId(packageId) && isActiveEmployee(hotelId);
+        allow list: if isEmailVerified()
+          && exists(employeePath(hotelId, request.auth.uid))
+          && get(employeePath(hotelId, request.auth.uid)).data.status == 'active'
+          && resource.data.hotelId == hotelId;
+
+        allow create: if isValidId(hotelId)
+          && isValidId(packageId)
+          && isActiveEmployee(hotelId)
+          && isValidPackage(incoming(), hotelId, packageId)
+          && incoming().receivedByUid == request.auth.uid
+          && incoming().status in ['Received', 'Awaiting Pickup']
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(hotelId)
+          && isValidId(packageId)
+          && isActiveEmployee(hotelId)
+          && isValidPackage(incoming(), hotelId, packageId)
+          && incoming().id == existing().id
+          && incoming().hotelId == existing().hotelId
+          && incoming().packageCode == existing().packageCode
+          && incoming().receivedByUid == existing().receivedByUid
+          && incoming().receivedDateKey == existing().receivedDateKey
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isManagerOrAdmin(hotelId)
+            || (
+              !(existing().status in ['Collected', 'Returned to Sender'])
+              && (
+                (
+                  incoming().status in ['Received', 'Awaiting Pickup', 'Transferred', 'Exception / Investigation']
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['storageLocationId', 'storageLocationName', 'status', 'notes', 'roomNumber', 'recipientType', 'updatedAt'])
+                )
+                || (
+                  incoming().status == 'Collected'
+                  && incoming().releasedByUid == request.auth.uid
+                  && incoming().releasedAt == request.time
+                  && incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'releasedByUid', 'releasedByName', 'releasedToName',
+                    'releaseVerification', 'releaseSignatureData', 'releasedAt', 'updatedAt'
+                  ])
+                )
+              )
+            )
+          );
+
+        allow delete: if isValidId(hotelId) && isValidId(packageId) && isDemoOwner(hotelId);
+      }
+
+      // Lost & Found Items
+      match /lost_found/{itemId} {
+        allow get: if isValidId(hotelId) && isValidId(itemId) && isActiveEmployee(hotelId);
+        allow list: if isEmailVerified()
+          && exists(employeePath(hotelId, request.auth.uid))
+          && get(employeePath(hotelId, request.auth.uid)).data.status == 'active'
+          && resource.data.hotelId == hotelId;
+
+        allow create: if isValidId(hotelId)
+          && isValidId(itemId)
+          && isActiveEmployee(hotelId)
+          && isValidLostFound(incoming(), hotelId, itemId)
+          && incoming().loggedByUid == request.auth.uid
+          && incoming().status == 'Unclaimed'
+          && !incoming().keys().hasAny(['dispositionApprovedByUid', 'dispositionApprovedByName', 'dispositionApprovedAt'])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(hotelId)
+          && isValidId(itemId)
+          && isActiveEmployee(hotelId)
+          && isValidLostFound(incoming(), hotelId, itemId)
+          && incoming().id == existing().id
+          && incoming().hotelId == existing().hotelId
+          && incoming().itemCode == existing().itemCode
+          && incoming().loggedByUid == existing().loggedByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isManagerOrAdmin(hotelId)
+            || (
+              !(existing().status in ['Claimed', 'Shipped', 'Donated', 'Disposed'])
+              && !(incoming().status in ['Donated', 'Disposed'])
+              && !incoming().diff(existing()).affectedKeys().hasAny([
+                'dispositionApprovedByUid', 'dispositionApprovedByName', 'dispositionApprovedAt',
+                'dispositionReason', 'dispositionMethod'
+              ])
+              && (
+                (
+                  incoming().status in ['Unclaimed', 'Potential Match', 'Claim Pending', 'Awaiting Shipment', 'Pending Disposal', 'Transferred']
+                  && incoming().diff(existing()).affectedKeys().hasOnly([
+                    'storageLocationId', 'storageLocationName', 'status', 'notes',
+                    'linkedClaimId', 'specialHandling', 'updatedAt'
+                  ])
+                )
+                || (
+                  incoming().status in ['Claimed', 'Shipped']
+                  && incoming().releasedByUid == request.auth.uid
+                  && incoming().releasedAt == request.time
+                  && incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'linkedClaimId', 'releasedByUid', 'releasedByName', 'releasedToName',
+                    'releaseVerificationMethod', 'releaseMethod', 'releaseSignatureData',
+                    'releasedAt', 'updatedAt'
+                  ])
+                )
+              )
+            )
+          );
+
+        allow delete: if isValidId(hotelId) && isValidId(itemId) && isDemoOwner(hotelId);
+      }
+
+      // Guest Claim Reports
+      match /guest_claims/{claimId} {
+        allow get: if isValidId(hotelId) && isValidId(claimId) && isActiveEmployee(hotelId);
+        allow list: if isEmailVerified()
+          && exists(employeePath(hotelId, request.auth.uid))
+          && get(employeePath(hotelId, request.auth.uid)).data.status == 'active'
+          && resource.data.hotelId == hotelId;
+
+        allow create: if isValidId(hotelId)
+          && isValidId(claimId)
+          && isActiveEmployee(hotelId)
+          && isValidGuestClaim(incoming(), hotelId, claimId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(hotelId)
+          && isValidId(claimId)
+          && isActiveEmployee(hotelId)
+          && isValidGuestClaim(incoming(), hotelId, claimId)
+          && incoming().id == existing().id
+          && incoming().hotelId == existing().hotelId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isManagerOrAdmin(hotelId)
+            || incoming().diff(existing()).affectedKeys().hasOnly(['claimStatus', 'linkedItemId', 'additionalCharacteristics', 'updatedAt'])
+          );
+
+        allow delete: if isValidId(hotelId) && isValidId(claimId) && isDemoOwner(hotelId);
+      }
+
+      // Operational Audit Logs (Strictly Append-Only on Live Hotels)
+      match /audit_logs/{logId} {
+        allow get: if isValidId(hotelId) && isValidId(logId) && isActiveEmployee(hotelId);
+        allow list: if isEmailVerified()
+          && exists(employeePath(hotelId, request.auth.uid))
+          && get(employeePath(hotelId, request.auth.uid)).data.status == 'active'
+          && resource.data.hotelId == hotelId;
+
+        allow create: if isValidId(hotelId)
+          && isValidId(logId)
+          && isActiveEmployee(hotelId)
+          && isValidAuditLog(incoming(), hotelId, logId)
+          && incoming().actorUid == request.auth.uid
+          && incoming().actorRole == employeeRole(hotelId)
+          && incoming().createdAt == request.time;
+
+        allow update: if false;
+        allow delete: if isValidId(hotelId) && isValidId(logId) && isDemoOwner(hotelId);
+      }
+    }
+  }
+}

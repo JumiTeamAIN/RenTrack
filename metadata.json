@@ -1,0 +1,6 @@
+{
+  "name": "RenTrack by Team AIN",
+  "description": "AI-powered hotel package management and lost & found operations platform by Team AIN. Capture. Track. Return.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

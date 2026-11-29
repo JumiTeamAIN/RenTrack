@@ -1,0 +1,932 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated employee user profile and active property pointer.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "activeHotelId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "UserMembership": {
+      "title": "UserMembership",
+      "description": "Pointer linking a user to a hotel property they belong to.",
+      "type": "object",
+      "properties": {
+        "hotelId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hotelName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "role": {
+          "type": "string",
+          "enum": ["hotel_admin", "manager", "associate"]
+        },
+        "department": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "deactivated"]
+        },
+        "isDemo": {
+          "type": "boolean"
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["hotelId", "hotelName", "role", "department", "status", "isDemo", "joinedAt"]
+    },
+    "HotelProperty": {
+      "title": "HotelProperty",
+      "description": "Independent hotel property configuration, retention policies, AI config, and subscription readiness.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "brandColor": {
+          "type": "string",
+          "maxLength": 20,
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "isDemo": {
+          "type": "boolean"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "departments": {
+          "type": "array"
+        },
+        "itemCategories": {
+          "type": "array"
+        },
+        "defaultRetentionDays": {
+          "type": "integer"
+        },
+        "categoryRetentionDays": {
+          "type": "object"
+        },
+        "signatureRequiredForRelease": {
+          "type": "boolean"
+        },
+        "notificationEmailEnabled": {
+          "type": "boolean"
+        },
+        "aiModel": {
+          "type": "string",
+          "enum": ["gemini-4-hydrogen", "gemini-3.1-flash-lite", "gemini-4-neon"]
+        },
+        "aiMonthlyLimit": {
+          "type": "integer"
+        },
+        "aiEnabled": {
+          "type": "boolean"
+        },
+        "aiUsageMonthKey": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "aiUsageCount": {
+          "type": "integer"
+        },
+        "subscriptionTier": {
+          "type": "string",
+          "enum": ["trial", "starter", "professional", "enterprise"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "address",
+        "timezone",
+        "brandColor",
+        "isDemo",
+        "ownerUid",
+        "departments",
+        "itemCategories",
+        "defaultRetentionDays",
+        "categoryRetentionDays",
+        "signatureRequiredForRelease",
+        "notificationEmailEnabled",
+        "aiModel",
+        "aiMonthlyLimit",
+        "aiEnabled",
+        "aiUsageMonthKey",
+        "aiUsageCount",
+        "subscriptionTier",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EmployeeRecord": {
+      "title": "EmployeeRecord",
+      "description": "Authoritative RBAC membership document for a hotel property.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hotelId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["hotel_admin", "manager", "associate"]
+        },
+        "department": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "deactivated"]
+        },
+        "invitedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "hotelId", "email", "displayName", "role", "department", "status", "createdAt", "updatedAt"]
+    },
+    "EmployeeInvite": {
+      "title": "EmployeeInvite",
+      "description": "Pending invitation for an employee email to join a specific hotel property.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hotelId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hotelName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["hotel_admin", "manager", "associate"]
+        },
+        "department": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "revoked"]
+        },
+        "invitedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "invitedByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "hotelId", "hotelName", "email", "role", "department", "status", "invitedByUid", "createdAt", "updatedAt"]
+    },
+    "StorageLocation": {
+      "title": "StorageLocation",
+      "description": "Configured storage location within a hotel property with QR readiness.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hotelId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "zone": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "isRestricted": {
+          "type": "boolean"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "qrPayload": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "hotelId", "name", "code", "zone", "isRestricted", "active", "qrPayload", "createdAt", "updatedAt"]
+    },
+    "PackageRecord": {
+      "title": "PackageRecord",
+      "description": "Tracked hotel package record with intake, storage, and release accountability.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hotelId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "packageCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "recipientName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "recipientType": {
+          "type": "string",
+          "enum": ["guest", "future_guest", "employee", "department", "group", "other"]
+        },
+        "roomNumber": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "trackingNumber": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "trackingNormalized": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "carrier": {
+          "type": "string",
+          "enum": ["UPS", "FedEx", "USPS", "DHL", "Amazon", "Other"]
+        },
+        "senderOrMerchant": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "deliveryInfo": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "packageCount": {
+          "type": "integer"
+        },
+        "condition": {
+          "type": "string",
+          "enum": ["Good", "Damaged", "Wet", "Opened", "Fragile"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "storageLocationId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "storageLocationName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Received", "Awaiting Pickup", "Transferred", "Collected", "Returned to Sender", "Exception / Investigation"]
+        },
+        "aiExtracted": {
+          "type": "boolean"
+        },
+        "aiConfidenceNotes": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "barcodeDetected": {
+          "type": "boolean"
+        },
+        "mediaId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "mediaAccessToken": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "staticSamplePath": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "receivedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "receivedByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "receivedDepartment": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "receivedDateKey": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "releasedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "releasedByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "releasedToName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "releaseVerification": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "releaseSignatureData": {
+          "type": "string",
+          "maxLength": 60000
+        },
+        "releasedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "hotelId",
+        "packageCode",
+        "recipientName",
+        "recipientType",
+        "carrier",
+        "packageCount",
+        "condition",
+        "storageLocationId",
+        "storageLocationName",
+        "status",
+        "aiExtracted",
+        "barcodeDetected",
+        "receivedByUid",
+        "receivedByName",
+        "receivedDepartment",
+        "receivedDateKey",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LostFoundItem": {
+      "title": "LostFoundItem",
+      "description": "Found item inventory record with AI descriptors, retention tracking, claim linking, and disposition approval.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hotelId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "itemCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "itemType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "color": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "brand": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "distinguishingCharacteristics": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "keywords": {
+          "type": "array"
+        },
+        "isSensitive": {
+          "type": "boolean"
+        },
+        "foundByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "loggedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "loggedByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "loggedDepartment": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "dateFound": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "timeFound": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "locationFound": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "roomNumber": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "storageLocationId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "storageLocationName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "condition": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "additionalDetails": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "specialHandling": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "Unclaimed",
+            "Potential Match",
+            "Claim Pending",
+            "Claimed",
+            "Awaiting Shipment",
+            "Shipped",
+            "Pending Disposal",
+            "Donated",
+            "Disposed",
+            "Transferred"
+          ]
+        },
+        "mediaRefs": {
+          "type": "array"
+        },
+        "staticSamplePath": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "retentionDays": {
+          "type": "integer"
+        },
+        "retentionDeadline": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "linkedClaimId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "releasedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "releasedByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "releasedToName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "releaseVerificationMethod": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "releaseMethod": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "releaseSignatureData": {
+          "type": "string",
+          "maxLength": 60000
+        },
+        "releasedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "dispositionApprovedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "dispositionApprovedByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "dispositionApprovedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "dispositionReason": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "dispositionMethod": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "hotelId",
+        "itemCode",
+        "category",
+        "itemType",
+        "description",
+        "keywords",
+        "isSensitive",
+        "foundByName",
+        "loggedByUid",
+        "loggedByName",
+        "loggedDepartment",
+        "dateFound",
+        "locationFound",
+        "storageLocationId",
+        "storageLocationName",
+        "status",
+        "mediaRefs",
+        "retentionDays",
+        "retentionDeadline",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GuestClaimReport": {
+      "title": "GuestClaimReport",
+      "description": "Missing item report filed by or for a hotel guest.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hotelId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "guestName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "contactInfo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "itemDescription": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 800
+        },
+        "approximateDateLost": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "suspectedLocation": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "additionalCharacteristics": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "claimStatus": {
+          "type": "string",
+          "enum": ["Open", "Potential Match", "Matched", "Resolved", "Closed"]
+        },
+        "linkedItemId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "hotelId",
+        "guestName",
+        "contactInfo",
+        "itemDescription",
+        "approximateDateLost",
+        "claimStatus",
+        "createdByUid",
+        "createdByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Append-only operational audit record for accountability.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hotelId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "entityType": {
+          "type": "string",
+          "enum": ["package", "lost_found", "guest_claim", "storage_location", "employee", "hotel", "ai_usage"]
+        },
+        "entityId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "actorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "actorRole": {
+          "type": "string",
+          "enum": ["hotel_admin", "manager", "associate"]
+        },
+        "actorDepartment": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "hotelId", "entityType", "entityId", "action", "actorUid", "actorName", "actorRole", "actorDepartment", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user's private profile."
+    },
+    "/users/{userId}/memberships/{hotelId}": {
+      "schema": { "$ref": "#/entities/UserMembership" },
+      "description": "User's hotel property memberships."
+    },
+    "/hotels/{hotelId}": {
+      "schema": { "$ref": "#/entities/HotelProperty" },
+      "description": "Hotel property configuration and settings."
+    },
+    "/hotels/{hotelId}/employees/{employeeUid}": {
+      "schema": { "$ref": "#/entities/EmployeeRecord" },
+      "description": "Authoritative RBAC employee records for a hotel."
+    },
+    "/hotels/{hotelId}/invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/EmployeeInvite" },
+      "description": "Pending employee invitations scoped to a hotel."
+    },
+    "/hotels/{hotelId}/storage_locations/{locationId}": {
+      "schema": { "$ref": "#/entities/StorageLocation" },
+      "description": "Storage locations configured for a hotel."
+    },
+    "/hotels/{hotelId}/packages/{packageId}": {
+      "schema": { "$ref": "#/entities/PackageRecord" },
+      "description": "Package records isolated by hotel."
+    },
+    "/hotels/{hotelId}/lost_found/{itemId}": {
+      "schema": { "$ref": "#/entities/LostFoundItem" },
+      "description": "Lost and found items isolated by hotel."
+    },
+    "/hotels/{hotelId}/guest_claims/{claimId}": {
+      "schema": { "$ref": "#/entities/GuestClaimReport" },
+      "description": "Guest missing item claim reports isolated by hotel."
+    },
+    "/hotels/{hotelId}/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Immutable operational audit logs isolated by hotel."
+    }
+  }
+}

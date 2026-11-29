@@ -1,0 +1,1634 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Camera,
+  CheckCircle2,
+  FlaskConical,
+  LayoutGrid,
+  Link2,
+  List,
+  Lock,
+  PlusCircle,
+  Search,
+  ShieldAlert,
+  Sparkles,
+  Upload,
+  X,
+} from 'lucide-react';
+import { analyzeFoundItemWithAI } from '../lib/aiClient';
+import { DEMO_SAMPLE_ASSETS } from '../lib/demoData';
+import { addDaysDateKey, formatShortDateTime, todayDateKey } from '../lib/firebase';
+import {
+  approveItemDisposition,
+  createGuestClaimReport,
+  createLostFoundItem,
+  linkClaimToFoundItem,
+  releaseLostFoundItem,
+  transferLostFoundLocation,
+} from '../lib/hotelService';
+import {
+  compressImageSource,
+  uploadPrivateMedia,
+  type CompressedImage,
+} from '../lib/imageUtils';
+import type {
+  EmployeeRecord,
+  GuestClaimReport,
+  HotelProperty,
+  LostFoundItem,
+  LostFoundStatus,
+  MediaRef,
+  StorageLocation,
+  UserRole,
+} from '../types';
+import { CameraCaptureModal } from './CameraCaptureModal';
+import { PrivateImage } from './PrivateImage';
+import { SignaturePad } from './SignaturePad';
+
+interface LostFoundViewProps {
+  hotel: HotelProperty;
+  employee: EmployeeRecord;
+  effectiveRole: UserRole;
+  items: LostFoundItem[];
+  claims: GuestClaimReport[];
+  storageLocations: StorageLocation[];
+  openLogSignal: number;
+  simulateOutage: boolean;
+}
+
+const LF_STATUSES: LostFoundStatus[] = [
+  'Unclaimed',
+  'Potential Match',
+  'Claim Pending',
+  'Claimed',
+  'Awaiting Shipment',
+  'Shipped',
+  'Pending Disposal',
+  'Donated',
+  'Disposed',
+  'Transferred',
+];
+
+export const LostFoundView: React.FC<LostFoundViewProps> = ({
+  hotel,
+  employee,
+  effectiveRole,
+  items,
+  claims,
+  storageLocations,
+  openLogSignal,
+  simulateOutage,
+}) => {
+  const [subTab, setSubTab] = useState<'inventory' | 'claims'>('inventory');
+  const [viewMode, setViewMode] = useState<'gallery' | 'table'>('gallery');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState('open');
+
+  // Log Found Item modal
+  const [logOpen, setLogOpen] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [photos, setPhotos] = useState<CompressedImage[]>([]);
+  const [samplePath, setSamplePath] = useState('');
+  const [analyzingAI, setAnalyzingAI] = useState(false);
+  const [aiMessage, setAiMessage] = useState<string | null>(null);
+
+  const [category, setCategory] = useState(hotel.itemCategories[0] ?? 'Other');
+  const [itemType, setItemType] = useState('');
+  const [color, setColor] = useState('');
+  const [brand, setBrand] = useState('');
+  const [characteristics, setCharacteristics] = useState('');
+  const [description, setDescription] = useState('');
+  const [keywordsText, setKeywordsText] = useState('');
+  const [isSensitive, setIsSensitive] = useState(false);
+  const [specialHandling, setSpecialHandling] = useState('');
+  const [foundByName, setFoundByName] = useState(employee.displayName);
+  const [dateFound, setDateFound] = useState(todayDateKey());
+  const [timeFound, setTimeFound] = useState('');
+  const [locationFound, setLocationFound] = useState('');
+  const [roomNumber, setRoomNumber] = useState('');
+  const [storageLocationId, setStorageLocationId] = useState('');
+  const [condition, setCondition] = useState('Good');
+  const [notes, setNotes] = useState('');
+  const [submittingItem, setSubmittingItem] = useState(false);
+  const [logError, setLogError] = useState<string | null>(null);
+
+  // Guest Claim modal
+  const [claimOpen, setClaimOpen] = useState(false);
+  const [guestName, setGuestName] = useState('');
+  const [contactInfo, setContactInfo] = useState('');
+  const [claimDescription, setClaimDescription] = useState('');
+  const [approxDateLost, setApproxDateLost] = useState(todayDateKey());
+  const [suspectedLocation, setSuspectedLocation] = useState('');
+  const [claimExtra, setClaimExtra] = useState('');
+  const [submittingClaim, setSubmittingClaim] = useState(false);
+
+  // Detail Drawer
+  const [selectedItem, setSelectedItem] = useState<LostFoundItem | null>(null);
+  const [drawerTab, setDrawerTab] = useState<'details' | 'transfer' | 'release' | 'disposition' | 'link'>('details');
+  const [transferLocId, setTransferLocId] = useState('');
+  const [transferStatus, setTransferStatus] = useState<LostFoundStatus>('Transferred');
+  const [transferNotes, setTransferNotes] = useState('');
+
+  const [releasedToName, setReleasedToName] = useState('');
+  const [verificationMethod, setVerificationMethod] = useState('Photo ID & Item Description Verified');
+  const [releaseMethod, setReleaseMethod] = useState('In-Person Front Desk Pickup');
+  const [releaseSig, setReleaseSig] = useState('');
+  const [releaseStatus, setReleaseStatus] = useState<'Claimed' | 'Shipped'>('Claimed');
+
+  const [dispStatus, setDispStatus] = useState<'Donated' | 'Disposed'>('Donated');
+  const [dispMethod, setDispMethod] = useState('Local Charity Partner');
+  const [dispReason, setDispReason] = useState('Retention period elapsed with no guest claim');
+
+  const [selectedClaimIdToLink, setSelectedClaimIdToLink] = useState('');
+  const [drawerBusy, setDrawerBusy] = useState(false);
+  const [drawerError, setDrawerError] = useState<string | null>(null);
+
+  const activeLocations = useMemo(
+    () => storageLocations.filter((l) => l.active),
+    [storageLocations]
+  );
+
+  useEffect(() => {
+    if (openLogSignal > 0) {
+      resetLogForm();
+      setLogOpen(true);
+    }
+  }, [openLogSignal]);
+
+  useEffect(() => {
+    if (!storageLocationId && activeLocations.length > 0) {
+      setStorageLocationId(activeLocations[0].id);
+    }
+  }, [activeLocations, storageLocationId]);
+
+  const resetLogForm = () => {
+    setPhotos([]);
+    setSamplePath('');
+    setAnalyzingAI(false);
+    setAiMessage(null);
+    setCategory(hotel.itemCategories[0] ?? 'Other');
+    setItemType('');
+    setColor('');
+    setBrand('');
+    setCharacteristics('');
+    setDescription('');
+    setKeywordsText('');
+    setIsSensitive(false);
+    setSpecialHandling('');
+    setFoundByName(employee.displayName);
+    setDateFound(todayDateKey());
+    setTimeFound('');
+    setLocationFound('');
+    setRoomNumber('');
+    setStorageLocationId(activeLocations[0]?.id ?? '');
+    setCondition('Good');
+    setNotes('');
+    setLogError(null);
+  };
+
+  const addAndAnalyzePhoto = async (source: File | Blob | string, demoPath = '') => {
+    setLogError(null);
+    if (photos.length >= 3 && !demoPath) {
+      setLogError('Maximum of 3 photos per found item.');
+      return;
+    }
+
+    try {
+      const compressed = await compressImageSource(source, 1280, 0.78);
+      const nextPhotos = demoPath ? [compressed] : [...photos, compressed].slice(0, 3);
+      setPhotos(nextPhotos);
+      if (demoPath) setSamplePath(demoPath);
+
+      setAnalyzingAI(true);
+      setAiMessage(null);
+      try {
+        const result = await analyzeFoundItemWithAI({
+          hotel,
+          images: nextPhotos.map((p) => ({ base64: p.base64, mimeType: p.mimeType })),
+          simulateOutage,
+          idempotencyKey: `${hotel.id}_lf_${nextPhotos.map((p) => p.bytes).join('_')}`,
+        });
+
+        setCategory(result.category);
+        setItemType(result.itemType);
+        setColor(result.color);
+        setBrand(result.visibleBrand);
+        setCharacteristics(result.distinguishingCharacteristics);
+        setDescription(result.summary);
+        setKeywordsText(result.keywords.join(', '));
+        if (result.isSensitiveDocumentOrValuable) {
+          setIsSensitive(true);
+          setSpecialHandling(
+            result.sensitiveReason ||
+              'Restricted sensitive item: store in Valuables Safe and verify government ID.'
+          );
+          const safeLoc = activeLocations.find((l) => l.isRestricted);
+          if (safeLoc) setStorageLocationId(safeLoc.id);
+        }
+        setAiMessage(`AI description generated (${result.modelUsed}). Edit any field before saving.`);
+      } catch (aiErr) {
+        setAiMessage(
+          aiErr instanceof Error
+            ? aiErr.message
+            : 'AI analysis unavailable. Describe the item manually.'
+        );
+      } finally {
+        setAnalyzingAI(false);
+      }
+    } catch (err) {
+      setLogError(err instanceof Error ? err.message : 'Unable to load selected photo.');
+    }
+  };
+
+  const handleSaveFoundItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submittingItem) return;
+    setLogError(null);
+
+    if (!itemType.trim() || !description.trim() || !locationFound.trim()) {
+      setLogError('Item type, description, and location found are required.');
+      return;
+    }
+    const chosenLoc = activeLocations.find((l) => l.id === storageLocationId);
+    if (!chosenLoc) {
+      setLogError('Select a storage location.');
+      return;
+    }
+
+    setSubmittingItem(true);
+    try {
+      const mediaRefs: MediaRef[] = [];
+      if (!samplePath) {
+        for (const p of photos) {
+          const uploaded = await uploadPrivateMedia(hotel.id, p);
+          mediaRefs.push(uploaded);
+        }
+      }
+
+      const keywords = keywordsText
+        .split(',')
+        .map((k) => k.trim())
+        .filter(Boolean);
+
+      await createLostFoundItem({
+        hotel,
+        actor: employee,
+        category,
+        itemType,
+        color,
+        brand,
+        distinguishingCharacteristics: characteristics,
+        description,
+        keywords,
+        isSensitive,
+        foundByName,
+        dateFound,
+        timeFound,
+        locationFound,
+        roomNumber,
+        storageLocation: chosenLoc,
+        condition,
+        notes,
+        specialHandling,
+        mediaRefs,
+        staticSamplePath: samplePath || undefined,
+      });
+
+      setLogOpen(false);
+      resetLogForm();
+    } catch (err) {
+      setLogError(err instanceof Error ? err.message : 'Failed to save found item.');
+    } finally {
+      setSubmittingItem(false);
+    }
+  };
+
+  const today = todayDateKey();
+  const soon = addDaysDateKey(today, 14);
+
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return items.filter((item) => {
+      if (statusFilter === 'open') {
+        if (['Claimed', 'Shipped', 'Donated', 'Disposed'].includes(item.status)) return false;
+      } else if (statusFilter === 'retention') {
+        if (['Claimed', 'Shipped', 'Donated', 'Disposed'].includes(item.status)) return false;
+        if (item.retentionDeadline > soon) return false;
+      } else if (statusFilter !== 'all' && item.status !== statusFilter) {
+        return false;
+      }
+
+      if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
+
+      if (q) {
+        const hay = [
+          item.itemCode,
+          item.itemType,
+          item.category,
+          item.color,
+          item.brand,
+          item.description,
+          item.locationFound,
+          ...item.keywords,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [items, searchQuery, categoryFilter, statusFilter, soon]);
+
+  const openDrawer = (item: LostFoundItem) => {
+    setSelectedItem(item);
+    setDrawerTab('details');
+    setTransferLocId(item.storageLocationId);
+    setTransferStatus('Transferred');
+    setTransferNotes(item.notes ?? '');
+    setReleasedToName('');
+    setVerificationMethod('Photo ID & Item Description Verified');
+    setReleaseMethod('In-Person Front Desk Pickup');
+    setReleaseSig('');
+    setReleaseStatus('Claimed');
+    setDispStatus('Donated');
+    setDispMethod('Local Charity Partner');
+    setDispReason('Retention period elapsed with no guest claim');
+    setSelectedClaimIdToLink(claims.find((c) => c.claimStatus === 'Open')?.id ?? '');
+    setDrawerError(null);
+  };
+
+  const canApproveDisposition =
+    effectiveRole === 'hotel_admin' || effectiveRole === 'manager';
+
+  const isTerminalItem = (status: LostFoundStatus) =>
+    ['Claimed', 'Shipped', 'Donated', 'Disposed'].includes(status);
+
+  const canViewSensitiveMedia =
+    !selectedItem?.isSensitive ||
+    effectiveRole === 'hotel_admin' ||
+    effectiveRole === 'manager';
+
+  const handleSaveClaim = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submittingClaim) return;
+    setSubmittingClaim(true);
+    try {
+      await createGuestClaimReport({
+        hotelId: hotel.id,
+        actor: employee,
+        guestName,
+        contactInfo,
+        itemDescription: claimDescription,
+        approximateDateLost: approxDateLost,
+        suspectedLocation,
+        additionalCharacteristics: claimExtra,
+      });
+      setClaimOpen(false);
+      setGuestName('');
+      setContactInfo('');
+      setClaimDescription('');
+      setSuspectedLocation('');
+      setClaimExtra('');
+    } finally {
+      setSubmittingClaim(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900 font-display">
+            Lost &amp; Found Management
+          </h1>
+          <p className="text-sm text-slate-600 mt-0.5">
+            Visual inventory, AI item cataloging, guest claims, and retention governance.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setClaimOpen(true)}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-800 text-sm font-semibold hover:bg-slate-50 min-h-[44px] whitespace-nowrap"
+          >
+            <span>Log Guest Claim</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              resetLogForm();
+              setLogOpen(true);
+            }}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#0A192F] text-white text-sm font-semibold hover:bg-slate-800 min-h-[44px] whitespace-nowrap"
+          >
+            <PlusCircle className="w-4 h-4" />
+            <span>Log Found Item</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Sub-navigation: Found Inventory vs Guest Claims */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+          <button
+            type="button"
+            onClick={() => setSubTab('inventory')}
+            className={`px-4 py-2 rounded-md text-xs font-semibold min-h-[36px] ${
+              subTab === 'inventory' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+            }`}
+          >
+            Found Inventory ({items.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('claims')}
+            className={`px-4 py-2 rounded-md text-xs font-semibold min-h-[36px] ${
+              subTab === 'claims' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+            }`}
+          >
+            Guest Claim Reports ({claims.length})
+          </button>
+        </div>
+
+        {subTab === 'inventory' && (
+          <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+            <button
+              type="button"
+              onClick={() => setViewMode('gallery')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium min-h-[36px] ${
+                viewMode === 'gallery' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              <span>Gallery</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium min-h-[36px] ${
+                viewMode === 'table' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+              <span>Table</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {subTab === 'inventory' ? (
+        <>
+          {/* Filter Bar */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-col lg:flex-row gap-3">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filter by keyword, item ID, color, brand, or location found..."
+                className="w-full pl-10 pr-4 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
+              />
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <select
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value)}
+                aria-label="Filter by item category"
+                className="px-3 py-2 rounded-lg border border-slate-200 text-xs bg-slate-50 min-h-[44px]"
+              >
+                <option value="all">All Categories</option>
+                {hotel.itemCategories.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                aria-label="Filter by status"
+                className="px-3 py-2 rounded-lg border border-slate-200 text-xs bg-slate-50 min-h-[44px]"
+              >
+                <option value="open">Open / Unclaimed</option>
+                <option value="retention">Approaching / Past Retention</option>
+                <option value="all">All Statuses</option>
+                {LF_STATUSES.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {filteredItems.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-2">
+              <div className="text-sm font-medium text-slate-800">No found items match this view</div>
+              <p className="text-xs text-slate-500">
+                Try clearing filters or log a newly discovered item.
+              </p>
+            </div>
+          ) : viewMode === 'gallery' ? (
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
+              {filteredItems.map((item) => {
+                const firstRef = item.mediaRefs?.[0];
+                const isDue =
+                  !isTerminalItem(item.status) && item.retentionDeadline <= soon;
+                const hidePreview =
+                  item.isSensitive &&
+                  effectiveRole === 'associate';
+
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => openDrawer(item)}
+                    className="bg-white border border-slate-200 rounded-2xl overflow-hidden text-left hover:border-slate-300 transition-colors flex flex-col"
+                  >
+                    <PrivateImage
+                      hotelId={hotel.id}
+                      mediaId={firstRef?.mediaId}
+                      accessToken={firstRef?.accessToken}
+                      staticSamplePath={item.staticSamplePath}
+                      restricted={hidePreview}
+                      alt={item.itemType}
+                      className="w-full h-48 object-cover border-b border-slate-100"
+                    />
+                    <div className="p-4 space-y-2 flex-1 flex flex-col justify-between">
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="font-mono text-slate-500 tabular-nums">
+                            {item.itemCode}
+                          </span>
+                          <span
+                            className={`font-semibold ${
+                              item.status === 'Claimed' || item.status === 'Shipped'
+                                ? 'text-emerald-700'
+                                : isDue
+                                  ? 'text-amber-700'
+                                  : 'text-teal-700'
+                            }`}
+                          >
+                            {item.status}
+                          </span>
+                        </div>
+                        <h3 className="text-base font-bold text-slate-900 font-display">
+                          {item.itemType}
+                        </h3>
+                        <p className="text-xs text-slate-600 line-clamp-2">{item.description}</p>
+                      </div>
+                      <div className="pt-2 border-t border-slate-100 text-xs text-slate-500 space-y-0.5">
+                        <div>
+                          {item.category} · {item.locationFound}
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span>Stored: {item.storageLocationName}</span>
+                          {isDue && (
+                            <span className="text-amber-700 font-semibold">
+                              Due {item.retentionDeadline}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
+                    <th className="py-3 px-4">Item &amp; Code</th>
+                    <th className="py-3 px-4">Category</th>
+                    <th className="py-3 px-4">Found</th>
+                    <th className="py-3 px-4">Storage</th>
+                    <th className="py-3 px-4">Retention Due</th>
+                    <th className="py-3 px-4">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {filteredItems.map((item) => (
+                    <tr
+                      key={item.id}
+                      onClick={() => openDrawer(item)}
+                      className="hover:bg-slate-50 cursor-pointer"
+                    >
+                      <td className="py-3.5 px-4">
+                        <div className="font-semibold text-slate-900">{item.itemType}</div>
+                        <div className="text-xs text-slate-500 font-mono">{item.itemCode}</div>
+                      </td>
+                      <td className="py-3.5 px-4 text-xs text-slate-700">{item.category}</td>
+                      <td className="py-3.5 px-4 text-xs text-slate-700">
+                        {item.dateFound} · {item.locationFound}
+                      </td>
+                      <td className="py-3.5 px-4 text-xs text-slate-700">
+                        {item.storageLocationName}
+                      </td>
+                      <td className="py-3.5 px-4 text-xs font-mono tabular-nums text-slate-700">
+                        {item.retentionDeadline}
+                      </td>
+                      <td className="py-3.5 px-4 text-xs font-semibold text-teal-700">
+                        {item.status}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      ) : (
+        /* Guest Claim Reports Tab */
+        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+          {claims.length === 0 ? (
+            <div className="p-10 text-center text-sm text-slate-500">
+              No guest missing item reports logged yet.
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {claims.map((claim) => {
+                const linkedItem = items.find((i) => i.id === claim.linkedItemId);
+                return (
+                  <div
+                    key={claim.id}
+                    className="p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 text-xs text-slate-500">
+                        <span className="font-semibold text-slate-900 text-sm">
+                          {claim.guestName}
+                        </span>
+                        <span>·</span>
+                        <span>Lost {claim.approximateDateLost}</span>
+                        {claim.suspectedLocation && (
+                          <>
+                            <span>·</span>
+                            <span>{claim.suspectedLocation}</span>
+                          </>
+                        )}
+                      </div>
+                      <p className="text-sm text-slate-700">{claim.itemDescription}</p>
+                      <div className="text-xs text-slate-500">
+                        Contact: {claim.contactInfo} · Logged by {claim.createdByName}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3 shrink-0">
+                      <span className="text-xs font-semibold text-teal-700">
+                        {claim.claimStatus}
+                      </span>
+                      {linkedItem && (
+                        <button
+                          type="button"
+                          onClick={() => openDrawer(linkedItem)}
+                          className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-800 hover:bg-slate-50"
+                        >
+                          View {linkedItem.itemCode}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Log Found Item Modal */}
+      {logOpen && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 sm:p-4">
+          <div className="w-full max-w-2xl bg-white rounded-t-3xl sm:rounded-2xl border border-slate-200 max-h-[92vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 font-display">
+                  Log Found Item
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Photograph the item for AI cataloging or enter details manually.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLogOpen(false)}
+                className="p-2 rounded-lg text-slate-500 hover:bg-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => void handleSaveFoundItem(e)}
+              className="flex-1 overflow-y-auto p-5 space-y-5"
+            >
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) void addAndAnalyzePhoto(file);
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={analyzingAI}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#0A192F] text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 min-h-[44px]"
+                  >
+                    <Upload className="w-4 h-4" />
+                    <span>Upload / Phone Camera</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={analyzingAI}
+                    onClick={() => setCameraOpen(true)}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-50 min-h-[44px]"
+                  >
+                    <Camera className="w-4 h-4" />
+                    <span>Live Camera</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={analyzingAI}
+                    onClick={() =>
+                      void addAndAnalyzePhoto(
+                        DEMO_SAMPLE_ASSETS.headphones,
+                        DEMO_SAMPLE_ASSETS.headphones
+                      )
+                    }
+                    className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg border border-teal-300 bg-teal-50 text-teal-800 text-xs font-semibold hover:bg-teal-100 min-h-[44px]"
+                  >
+                    <FlaskConical className="w-4 h-4" />
+                    <span>Try Demo Item</span>
+                  </button>
+                </div>
+
+                {analyzingAI && (
+                  <div className="flex items-center gap-2 text-xs font-medium text-teal-800">
+                    <Sparkles className="w-4 h-4 animate-spin" />
+                    <span>Analyzing item photograph with Gemini...</span>
+                  </div>
+                )}
+
+                {photos.length > 0 && (
+                  <div className="flex items-center gap-2 overflow-x-auto pt-1">
+                    {photos.map((p, idx) => (
+                      <img
+                        key={idx}
+                        src={p.dataUrl}
+                        alt={`Found item capture ${idx + 1}`}
+                        className="w-20 h-20 object-cover rounded-lg border border-slate-200 shrink-0"
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {aiMessage && <div className="text-xs text-slate-700">{aiMessage}</div>}
+              </div>
+
+              {logError && (
+                <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-xs font-medium text-red-800">
+                  {logError}
+                </div>
+              )}
+
+              {isSensitive && (
+                <div className="rounded-xl bg-amber-50 border border-amber-300 p-3.5 flex items-start gap-2.5 text-xs text-amber-900">
+                  <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div>
+                    <strong>Sensitive Item Workflow Active:</strong> Restrict storage to Valuables Safe and do not transcribe ID/card numbers.
+                  </div>
+                </div>
+              )}
+
+              <div className="grid sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Item Category *
+                  </label>
+                  <select
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm bg-white min-h-[44px]"
+                  >
+                    {hotel.itemCategories.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Item Type *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={120}
+                    value={itemType}
+                    onChange={(e) => setItemType(e.target.value)}
+                    placeholder="e.g., Wireless Headphones, Glasses"
+                    className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Color</label>
+                  <input
+                    type="text"
+                    maxLength={80}
+                    value={color}
+                    onChange={(e) => setColor(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Visible Brand (If Clear)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={brand}
+                    onChange={(e) => setBrand(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Description *
+                  </label>
+                  <textarea
+                    rows={2}
+                    required
+                    maxLength={1000}
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Objective description of appearance and identifying details..."
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Distinguishing Characteristics
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={400}
+                    value={characteristics}
+                    onChange={(e) => setCharacteristics(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Location Found *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={160}
+                    value={locationFound}
+                    onChange={(e) => setLocationFound(e.target.value)}
+                    placeholder="e.g., Lobby Lounge, Room 614"
+                    className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Room Number (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={32}
+                    value={roomNumber}
+                    onChange={(e) => setRoomNumber(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Date Found *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={dateFound}
+                    onChange={(e) => setDateFound(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Found By Employee *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={120}
+                    value={foundByName}
+                    onChange={(e) => setFoundByName(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Storage Location *
+                  </label>
+                  <select
+                    required
+                    value={storageLocationId}
+                    onChange={(e) => setStorageLocationId(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm bg-white min-h-[44px]"
+                  >
+                    {activeLocations.map((l) => (
+                      <option key={l.id} value={l.id}>
+                        {l.name} ({l.code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Search Keywords (Comma-Separated)
+                  </label>
+                  <input
+                    type="text"
+                    value={keywordsText}
+                    onChange={(e) => setKeywordsText(e.target.value)}
+                    placeholder="black, wireless, headphones"
+                    className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
+                  />
+                </div>
+
+                <div className="sm:col-span-2 flex items-center gap-2.5 pt-1">
+                  <input
+                    id="lf-sensitive"
+                    type="checkbox"
+                    checked={isSensitive}
+                    onChange={(e) => setIsSensitive(e.target.checked)}
+                    className="w-4 h-4 rounded border-slate-300"
+                  />
+                  <label htmlFor="lf-sensitive" className="text-xs font-medium text-slate-700">
+                    Sensitive item or valuable (ID, passport, financial card, cash, high-value jewelry)
+                  </label>
+                </div>
+              </div>
+
+              <div className="pt-2 flex items-center justify-end gap-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setLogOpen(false)}
+                  className="px-4 py-2.5 rounded-lg border border-slate-300 text-sm font-medium text-slate-700 min-h-[44px]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingItem || analyzingAI}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#0A192F] text-white text-sm font-semibold hover:bg-slate-800 disabled:opacity-50 min-h-[44px]"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>{submittingItem ? 'Saving...' : 'Save Found Item'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Guest Claim Modal */}
+      {claimOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <form
+            onSubmit={(e) => void handleSaveClaim(e)}
+            className="w-full max-w-lg bg-white rounded-2xl border border-slate-200 p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-900 font-display">
+                New Guest Missing Item Report
+              </h2>
+              <button
+                type="button"
+                onClick={() => setClaimOpen(false)}
+                className="p-2 rounded-lg text-slate-500 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Guest Name *</label>
+                <input
+                  type="text"
+                  required
+                  maxLength={160}
+                  value={guestName}
+                  onChange={(e) => setGuestName(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Contact Information (Email / Phone) *
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={200}
+                  value={contactInfo}
+                  onChange={(e) => setContactInfo(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Approx. Date Lost *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={approxDateLost}
+                    onChange={(e) => setApproxDateLost(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Room / Suspected Location
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={160}
+                    value={suspectedLocation}
+                    onChange={(e) => setSuspectedLocation(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Missing Item Description *
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  maxLength={800}
+                  value={claimDescription}
+                  onChange={(e) => setClaimDescription(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Additional Identifying Details
+                </label>
+                <input
+                  type="text"
+                  maxLength={500}
+                  value={claimExtra}
+                  onChange={(e) => setClaimExtra(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setClaimOpen(false)}
+                className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 min-h-[40px]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={submittingClaim}
+                className="px-4 py-2 rounded-lg bg-teal-600 text-white text-xs font-semibold hover:bg-teal-700 min-h-[40px]"
+              >
+                {submittingClaim ? 'Saving...' : 'Create Guest Claim'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Found Item Detail / Transfer / Release / Link / Disposition Drawer */}
+      {selectedItem && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/60">
+          <div className="w-full max-w-xl bg-white h-full overflow-y-auto border-l border-slate-200 flex flex-col">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between sticky top-0 bg-white z-10">
+              <div>
+                <div className="text-xs font-mono text-slate-500">{selectedItem.itemCode}</div>
+                <h2 className="text-base font-bold text-slate-900 font-display">
+                  {selectedItem.itemType}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedItem(null)}
+                className="p-2 rounded-lg text-slate-500 hover:bg-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-5 flex-1">
+              <div className="flex flex-wrap gap-1 p-1 bg-slate-100 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setDrawerTab('details')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium min-h-[36px] ${
+                    drawerTab === 'details' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                  }`}
+                >
+                  Details
+                </button>
+                {!isTerminalItem(selectedItem.status) && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setDrawerTab('release')}
+                      className={`px-3 py-1.5 rounded-md text-xs font-medium min-h-[36px] ${
+                        drawerTab === 'release'
+                          ? 'bg-teal-600 text-white shadow-sm'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      Release to Guest
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDrawerTab('transfer')}
+                      className={`px-3 py-1.5 rounded-md text-xs font-medium min-h-[36px] ${
+                        drawerTab === 'transfer'
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      Move / Status
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDrawerTab('link')}
+                      className={`px-3 py-1.5 rounded-md text-xs font-medium min-h-[36px] ${
+                        drawerTab === 'link' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                      }`}
+                    >
+                      Link Claim
+                    </button>
+                    {canApproveDisposition && (
+                      <button
+                        type="button"
+                        onClick={() => setDrawerTab('disposition')}
+                        className={`px-3 py-1.5 rounded-md text-xs font-medium min-h-[36px] ${
+                          drawerTab === 'disposition'
+                            ? 'bg-amber-700 text-white shadow-sm'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        Approve Disposal
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+
+              {drawerError && (
+                <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-xs font-medium text-red-800">
+                  {drawerError}
+                </div>
+              )}
+
+              {drawerTab === 'details' && (
+                <div className="space-y-4">
+                  <PrivateImage
+                    hotelId={hotel.id}
+                    mediaId={selectedItem.mediaRefs?.[0]?.mediaId}
+                    accessToken={selectedItem.mediaRefs?.[0]?.accessToken}
+                    staticSamplePath={selectedItem.staticSamplePath}
+                    restricted={!canViewSensitiveMedia}
+                    alt={selectedItem.itemType}
+                    className="w-full h-56 object-cover rounded-xl border border-slate-200"
+                  />
+
+                  {selectedItem.isSensitive && (
+                    <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900 flex items-center gap-2">
+                      <Lock className="w-4 h-4 shrink-0" />
+                      <span>
+                        Restricted sensitive item · {selectedItem.specialHandling || 'Manager verification required'}
+                      </span>
+                    </div>
+                  )}
+
+                  <dl className="grid grid-cols-2 gap-3 text-xs border border-slate-200 rounded-xl p-4 bg-slate-50">
+                    <div>
+                      <dt className="text-slate-500">Status</dt>
+                      <dd className="font-semibold text-slate-900 mt-0.5">{selectedItem.status}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500">Category</dt>
+                      <dd className="font-semibold text-slate-900 mt-0.5">{selectedItem.category}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500">Color / Brand</dt>
+                      <dd className="text-slate-900 mt-0.5">
+                        {[selectedItem.color, selectedItem.brand].filter(Boolean).join(' · ') || '—'}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500">Storage Location</dt>
+                      <dd className="font-medium text-slate-900 mt-0.5">
+                        {selectedItem.storageLocationName}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500">Found Location</dt>
+                      <dd className="text-slate-900 mt-0.5">{selectedItem.locationFound}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500">Retention Deadline</dt>
+                      <dd className="font-mono text-slate-900 mt-0.5">
+                        {selectedItem.retentionDeadline} ({selectedItem.retentionDays}d)
+                      </dd>
+                    </div>
+                    <div className="col-span-2">
+                      <dt className="text-slate-500">Description</dt>
+                      <dd className="text-slate-900 mt-0.5">{selectedItem.description}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500">Found By</dt>
+                      <dd className="text-slate-900 mt-0.5">{selectedItem.foundByName}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500">Logged By</dt>
+                      <dd className="text-slate-900 mt-0.5">
+                        {selectedItem.loggedByName} ({selectedItem.loggedDepartment})
+                      </dd>
+                    </div>
+                  </dl>
+
+                  {selectedItem.dispositionApprovedByName && (
+                    <div className="rounded-xl border border-slate-200 bg-slate-100 p-4 text-xs space-y-1">
+                      <div className="font-semibold text-slate-900">
+                        Disposition Approved: {selectedItem.status}
+                      </div>
+                      <div>
+                        Approved by {selectedItem.dispositionApprovedByName} · Method:{' '}
+                        {selectedItem.dispositionMethod}
+                      </div>
+                      <div className="text-slate-600">Reason: {selectedItem.dispositionReason}</div>
+                    </div>
+                  )}
+
+                  {selectedItem.releasedByName && (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs space-y-1.5">
+                      <div className="font-semibold text-emerald-900">
+                        Returned to {selectedItem.releasedToName}
+                      </div>
+                      <div>
+                        {selectedItem.releaseMethod} · {selectedItem.releaseVerificationMethod}
+                      </div>
+                      <div>
+                        Released by {selectedItem.releasedByName} ·{' '}
+                        {formatShortDateTime(selectedItem.releasedAt)}
+                      </div>
+                      {selectedItem.releaseSignatureData && (
+                        <img
+                          src={selectedItem.releaseSignatureData}
+                          alt="Guest signature"
+                          className="h-20 bg-white rounded border border-emerald-200 p-1"
+                        />
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {drawerTab === 'transfer' && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const loc = activeLocations.find((l) => l.id === transferLocId);
+                    if (!loc || drawerBusy) return;
+                    setDrawerBusy(true);
+                    transferLostFoundLocation({
+                      hotelId: hotel.id,
+                      item: selectedItem,
+                      newLocation: loc,
+                      newStatus: transferStatus,
+                      notes: transferNotes,
+                      actor: employee,
+                    })
+                      .then(() => setSelectedItem(null))
+                      .catch((err) => setDrawerError(err instanceof Error ? err.message : 'Failed'))
+                      .finally(() => setDrawerBusy(false));
+                  }}
+                  className="space-y-4"
+                >
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Storage Location
+                    </label>
+                    <select
+                      value={transferLocId}
+                      onChange={(e) => setTransferLocId(e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm bg-white min-h-[44px]"
+                    >
+                      {activeLocations.map((l) => (
+                        <option key={l.id} value={l.id}>
+                          {l.name} ({l.code})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Status</label>
+                    <select
+                      value={transferStatus}
+                      onChange={(e) => setTransferStatus(e.target.value as LostFoundStatus)}
+                      className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm bg-white min-h-[44px]"
+                    >
+                      {['Unclaimed', 'Potential Match', 'Claim Pending', 'Awaiting Shipment', 'Pending Disposal', 'Transferred'].map(
+                        (s) => (
+                          <option key={s} value={s}>
+                            {s}
+                          </option>
+                        )
+                      )}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Notes</label>
+                    <textarea
+                      rows={3}
+                      value={transferNotes}
+                      onChange={(e) => setTransferNotes(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={drawerBusy}
+                    className="w-full py-3 rounded-xl bg-[#0A192F] text-white text-sm font-semibold min-h-[48px]"
+                  >
+                    {drawerBusy ? 'Saving...' : 'Save Location / Status'}
+                  </button>
+                </form>
+              )}
+
+              {drawerTab === 'link' && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const claim = claims.find((c) => c.id === selectedClaimIdToLink);
+                    if (!claim || drawerBusy) return;
+                    setDrawerBusy(true);
+                    linkClaimToFoundItem({
+                      hotelId: hotel.id,
+                      claim,
+                      item: selectedItem,
+                      actor: employee,
+                    })
+                      .then(() => setSelectedItem(null))
+                      .catch((err) => setDrawerError(err instanceof Error ? err.message : 'Failed'))
+                      .finally(() => setDrawerBusy(false));
+                  }}
+                  className="space-y-4"
+                >
+                  <div className="text-xs text-slate-600">
+                    Link a verified guest missing item report to {selectedItem.itemCode}.
+                  </div>
+                  {claims.length === 0 ? (
+                    <div className="text-xs text-slate-500">No guest claim reports available.</div>
+                  ) : (
+                    <>
+                      <select
+                        value={selectedClaimIdToLink}
+                        onChange={(e) => setSelectedClaimIdToLink(e.target.value)}
+                        className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm bg-white min-h-[44px]"
+                      >
+                        {claims.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.guestName} — {c.itemDescription.slice(0, 60)}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="submit"
+                        disabled={drawerBusy || !selectedClaimIdToLink}
+                        className="inline-flex items-center justify-center gap-2 w-full py-3 rounded-xl bg-teal-600 text-white text-sm font-semibold min-h-[48px]"
+                      >
+                        <Link2 className="w-4 h-4" />
+                        <span>{drawerBusy ? 'Linking...' : 'Link Guest Claim to Item'}</span>
+                      </button>
+                    </>
+                  )}
+                </form>
+              )}
+
+              {drawerTab === 'release' && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (drawerBusy) return;
+                    if (hotel.signatureRequiredForRelease && !releaseSig) {
+                      setDrawerError('Recipient signature is required by property policy.');
+                      return;
+                    }
+                    setDrawerBusy(true);
+                    releaseLostFoundItem({
+                      hotelId: hotel.id,
+                      item: selectedItem,
+                      releasedToName,
+                      verificationMethod,
+                      releaseMethod,
+                      releaseSignatureData: releaseSig || undefined,
+                      finalStatus: releaseStatus,
+                      actor: employee,
+                    })
+                      .then(() => setSelectedItem(null))
+                      .catch((err) => setDrawerError(err instanceof Error ? err.message : 'Failed'))
+                      .finally(() => setDrawerBusy(false));
+                  }}
+                  className="space-y-4"
+                >
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Recipient Name *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={releasedToName}
+                      onChange={(e) => setReleasedToName(e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Ownership Verification *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={verificationMethod}
+                        onChange={(e) => setVerificationMethod(e.target.value)}
+                        className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Release Method
+                      </label>
+                      <select
+                        value={releaseMethod}
+                        onChange={(e) => setReleaseMethod(e.target.value)}
+                        className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm bg-white min-h-[44px]"
+                      >
+                        <option value="In-Person Front Desk Pickup">In-Person Pickup</option>
+                        <option value="Courier / Insured Shipping">Courier Shipping</option>
+                        <option value="Authorized Representative">Authorized Representative</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Final Status
+                    </label>
+                    <select
+                      value={releaseStatus}
+                      onChange={(e) => setReleaseStatus(e.target.value as 'Claimed' | 'Shipped')}
+                      className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm bg-white min-h-[44px]"
+                    >
+                      <option value="Claimed">Claimed</option>
+                      <option value="Shipped">Shipped</option>
+                    </select>
+                  </div>
+                  <SignaturePad
+                    required={hotel.signatureRequiredForRelease}
+                    onChange={setReleaseSig}
+                  />
+                  <button
+                    type="submit"
+                    disabled={drawerBusy}
+                    className="w-full py-3 rounded-xl bg-teal-600 text-white text-sm font-semibold min-h-[48px]"
+                  >
+                    {drawerBusy ? 'Completing Release...' : 'Confirm Item Return'}
+                  </button>
+                </form>
+              )}
+
+              {drawerTab === 'disposition' && canApproveDisposition && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (drawerBusy) return;
+                    setDrawerBusy(true);
+                    approveItemDisposition({
+                      hotelId: hotel.id,
+                      item: selectedItem,
+                      dispositionStatus: dispStatus,
+                      dispositionMethod: dispMethod,
+                      dispositionReason: dispReason,
+                      actor: employee,
+                    })
+                      .then(() => setSelectedItem(null))
+                      .catch((err) => setDrawerError(err instanceof Error ? err.message : 'Failed'))
+                      .finally(() => setDrawerBusy(false));
+                  }}
+                  className="space-y-4"
+                >
+                  <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900 flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>
+                      Management approval is permanently recorded. Records remain preserved for compliance.
+                    </span>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Disposition Action
+                    </label>
+                    <select
+                      value={dispStatus}
+                      onChange={(e) => setDispStatus(e.target.value as 'Donated' | 'Disposed')}
+                      className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm bg-white min-h-[44px]"
+                    >
+                      <option value="Donated">Approve Donation</option>
+                      <option value="Disposed">Approve Disposal</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Disposition Method *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={100}
+                      value={dispMethod}
+                      onChange={(e) => setDispMethod(e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Approval Reason *
+                    </label>
+                    <textarea
+                      rows={2}
+                      required
+                      maxLength={400}
+                      value={dispReason}
+                      onChange={(e) => setDispReason(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={drawerBusy}
+                    className="w-full py-3 rounded-xl bg-amber-700 text-white text-sm font-semibold min-h-[48px]"
+                  >
+                    {drawerBusy ? 'Approving...' : `Approve ${dispStatus}`}
+                  </button>
+                </form>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <CameraCaptureModal
+        open={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        onCapture={(blob) => void addAndAnalyzePhoto(blob)}
+        title="Capture Found Item Photo"
+      />
+    </div>
+  );
+};
