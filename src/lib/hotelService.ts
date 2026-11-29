@@ -18,6 +18,7 @@ import {
   toDate,
 } from './firebase';
 import { clearCachedGmailAccessToken } from './gmailAuth';
+import { selectPublicAppUrl } from './publicAppUrl';
 import {
   BLUEPRINT_LIMITS,
   DEFAULT_DEPARTMENTS,
@@ -51,8 +52,6 @@ export const DEFAULT_PLATFORM_ONBOARDING: PlatformOnboardingSettings = {
   defaultTrialDays: 14,
 };
 
-export const DEFAULT_PUBLISHED_APP_URL =
-  'https://ais-pre-ritwrfpcuz7h3alahlsqct-38458688282.us-west2.run.app';
 export const INVITE_EXPIRY_DAYS = 7;
 const EMAIL_REGEX = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
@@ -72,24 +71,11 @@ export function isValidEmployeeEmail(email: string): boolean {
 }
 
 export function getPublishedAppBaseUrl(serverProvidedUrl?: string): string {
-  const candidates = [
+  return selectPublicAppUrl(
     serverProvidedUrl,
     (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_PUBLIC_APP_URL,
-  ];
-  for (const candidate of candidates) {
-    if (!candidate) continue;
-    try {
-      const parsed = new URL(candidate.trim());
-      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
-      if (parsed.hostname.startsWith('ais-dev-')) {
-        parsed.hostname = parsed.hostname.replace(/^ais-dev-/, 'ais-pre-');
-      }
-      return parsed.toString().replace(/\/+$/, '');
-    } catch {
-      continue;
-    }
-  }
-  return DEFAULT_PUBLISHED_APP_URL;
+    typeof window !== 'undefined' ? window.location.origin : undefined
+  );
 }
 
 export function buildInvitationLink(
@@ -98,7 +84,7 @@ export function buildInvitationLink(
   serverProvidedUrl?: string
 ): string {
   const base = getPublishedAppBaseUrl(serverProvidedUrl);
-  return `${base}/?invite=${encodeURIComponent(inviteId)}&hotel=${encodeURIComponent(hotelId)}`;
+  return base ? `${base}/?invite=${encodeURIComponent(inviteId)}&hotel=${encodeURIComponent(hotelId)}` : '';
 }
 
 function formatRoleLabelClient(role: UserRole): string {
@@ -125,6 +111,7 @@ export function buildGmailComposeFallbackUrl(params: {
 }): string {
   const cleanEmail = params.toEmail.trim().toLowerCase();
   const inviteUrl = buildInvitationLink(params.hotelId, params.inviteId, params.publicAppUrl);
+  if (!inviteUrl) return '';
   const greeting = params.recipientDisplayName?.trim()
     ? `Hello ${params.recipientDisplayName.trim()},`
     : 'Hello,';
@@ -1103,7 +1090,7 @@ async function recordInvitationDeliveryOutcome(params: {
     action: params.actionName,
     actor: params.actor,
     summary: params.delivery.delivered
-      ? `Delivered employee invitation email via Gmail${senderSuffix} (attempt ${nextAttempts})`
+      ? `Submitted employee invitation email via Gmail${senderSuffix} (attempt ${nextAttempts})`
       : `Invitation email delivery failed (attempt ${nextAttempts})`,
   });
   batch.set(doc(db, 'hotels', params.hotelId, 'audit_logs', audit.id), audit.data);

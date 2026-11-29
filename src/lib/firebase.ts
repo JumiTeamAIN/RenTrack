@@ -23,6 +23,7 @@ import {
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore, Timestamp } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { selectPublicAppUrl } from './publicAppUrl';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -32,17 +33,7 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 function resolveAuthContinueUrl(publicAppUrl?: string): string | null {
   if (typeof window === 'undefined') return null;
-  if (window.location.hostname.startsWith('ais-dev-')) {
-    return null;
-  }
-  const raw = (publicAppUrl || window.location.origin).trim().replace(/\/+$/, '');
-  try {
-    const parsed = new URL(raw);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
-    return parsed.toString().replace(/\/+$/, '');
-  } catch {
-    return null;
-  }
+  return selectPublicAppUrl(publicAppUrl, window.location.origin) || null;
 }
 
 export function hasPasswordProvider(user: User | null): boolean {

@@ -44,6 +44,7 @@ import {
 import {
   buildGmailComposeFallbackUrl,
   buildInvitationLink,
+  getPublishedAppBaseUrl,
   DEFAULT_PLATFORM_ONBOARDING,
   getEffectiveInviteStatus,
   inviteEmployeeToHotel,
@@ -120,7 +121,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const currentUser = user ?? auth.currentUser;
   const passwordLinked = hasPasswordProvider(currentUser);
   const googleLinked = hasGoogleProvider(currentUser);
-  const gmailSendSupported = isGmailOAuthConfigured() && gmailOAuthConfigured !== false;
+  const publicLinkAvailable = Boolean(getPublishedAppBaseUrl(publicAppUrl));
+  const gmailSendSupported = Boolean(publicAppUrl) && isGmailOAuthConfigured() && gmailOAuthConfigured !== false;
   const gmailAuthorizedInSession = hasCachedGmailAuthorization(employee.email);
 
   const [tab, setTab] = useState<'property' | 'locations' | 'team' | 'ai' | 'account' | 'platform'>(
@@ -462,7 +464,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setConfirmInvite(null);
       setLastFallbackInviteId(saved.inviteId);
       showWarning(
-        `Invitation saved for ${saved.email}. No email was sent automatically—use "Open in Gmail" or "Copy Invitation Link" below to send access.`
+        `Invitation saved for ${saved.email}. No email was sent automatically. ${publicLinkAvailable ? 'Use "Open in Gmail" or "Copy Invitation Link" below.' : 'Publish RenTrack before sharing the invitation.'}`
       );
     } catch (err) {
       setConfirmError(getFriendlyErrorMessage(err, 'Unable to save invitation right now.'));
@@ -473,6 +475,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleCopyInviteLink = async (inv: EmployeeInvite) => {
     const link = buildInvitationLink(hotel.id, inv.id, publicAppUrl);
+    if (!link) { showWarning('Publish RenTrack and open the public app before sharing an invitation link.'); return; }
     try {
       await navigator.clipboard.writeText(link);
       setCopiedInviteId(inv.id);
@@ -998,6 +1001,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </span>
               )}
             </div>
+            {!publicLinkAvailable && <p className="text-xs text-amber-800">You can save invitations now. Publish RenTrack and open the public app before sharing them.</p>}
+            {publicLinkAvailable && !publicAppUrl && <p className="text-xs text-amber-800">Use Copy Invitation Link or Open in Gmail from this published page. Automatic sending needs a public URL supplied by the hosting platform.</p>}
             <div className="grid sm:grid-cols-5 gap-3">
               <input
                 type="email"
@@ -1151,8 +1156,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   const deliveryLabel =
                     deliveryStatus === 'sent'
                       ? inv.senderEmail
-                        ? `Email Delivered (${inv.senderEmail})`
-                        : 'Email Delivered'
+                        ? `Email Sent (${inv.senderEmail})`
+                        : 'Email Sent'
                       : deliveryStatus === 'failed'
                         ? 'Email Delivery Failed'
                         : 'Email Not Sent';
@@ -1221,7 +1226,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               <RefreshCw className={`w-3.5 h-3.5 ${isInviteBusy ? 'animate-spin' : ''}`} />
                               <span>{deliveryStatus === 'sent' ? 'Resend Invitation' : 'Send via Gmail'}</span>
                             </button>
-                            <a
+                            {gmailComposeHref && <a
                               href={gmailComposeHref}
                               target="_blank"
                               rel="noopener noreferrer"
@@ -1229,9 +1234,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             >
                               <ExternalLink className="w-3.5 h-3.5" />
                               <span>Open in Gmail</span>
-                            </a>
+                            </a>}
                             <button
                               type="button"
+                              disabled={!publicLinkAvailable}
                               onClick={() => void handleCopyInviteLink(inv)}
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 min-h-[34px]"
                             >

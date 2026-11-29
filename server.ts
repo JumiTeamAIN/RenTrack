@@ -488,6 +488,12 @@ async function createApp() {
             ? empCheck.data.displayName
             : callerDisplayName;
 
+      const publicAppUrl = resolvePublishedAppUrl();
+      if (!publicAppUrl) {
+        res.status(503).json({ delivered: false, status: 'failed', error: 'No public deployment URL is available for automatic email sending. Publish RenTrack first; use Copy Invitation Link from the published app, or configure its canonical HTTPS URL if APP_URL is unavailable.' });
+        return;
+      }
+
       const deliveryResult = await runWithDedupe(
         `invite_send:${uid}:${hotelId}:${inviteId}`,
         () =>
@@ -503,6 +509,7 @@ async function createApp() {
               inviterName,
               inviteId,
               expiresAtIso: typeof invite.expiresAt === 'string' ? invite.expiresAt : undefined,
+              publicAppUrl,
             },
             {
               gmailAccessToken,

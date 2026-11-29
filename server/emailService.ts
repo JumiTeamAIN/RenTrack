@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { normalizePublicAppUrl, selectPublicAppUrl } from '../src/lib/publicAppUrl.ts';
 
 export type RenTrackEmailCategory =
   | 'employee.invitation'
@@ -61,8 +62,6 @@ export type CallerTokenVerification =
   | CallerTokenVerificationSuccess
   | CallerTokenVerificationFailure;
 
-const DEFAULT_PUBLISHED_APP_URL =
-  'https://ais-pre-ritwrfpcuz7h3alahlsqct-38458688282.us-west2.run.app';
 const EMAIL_SUBJECT_INVITE = "You're invited to join your hotel team on RenTrack";
 const VALID_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const VALID_EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
@@ -92,24 +91,7 @@ export function formatRoleLabel(role: 'hotel_admin' | 'manager' | 'associate'): 
 }
 
 export function resolvePublishedAppUrl(env: NodeJS.ProcessEnv = process.env): string {
-  const candidates = [env.RENTRACK_PUBLIC_APP_URL, env.APP_URL];
-  for (const raw of candidates) {
-    if (!raw) continue;
-    const trimmed = raw.trim().replace(/\/+$/, '');
-    if (!trimmed || trimmed === 'MY_APP_URL') continue;
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
-      // Never emit the AI Studio dev preview host in invitation emails
-      if (parsed.hostname.startsWith('ais-dev-')) {
-        parsed.hostname = parsed.hostname.replace(/^ais-dev-/, 'ais-pre-');
-      }
-      return parsed.toString().replace(/\/+$/, '');
-    } catch {
-      continue;
-    }
-  }
-  return DEFAULT_PUBLISHED_APP_URL;
+  return selectPublicAppUrl(env.RENTRACK_PUBLIC_APP_URL, env.APP_URL);
 }
 
 export function buildInvitationJoinUrl(
@@ -120,7 +102,8 @@ export function buildInvitationJoinUrl(
   if (!VALID_ID_RE.test(hotelId) || !VALID_ID_RE.test(inviteId)) {
     throw new Error('Invalid hotel or invitation identifier.');
   }
-  const root = (baseUrl || resolvePublishedAppUrl()).replace(/\/+$/, '');
+  const root = normalizePublicAppUrl(baseUrl ?? resolvePublishedAppUrl());
+  if (!root) throw new Error('Publish RenTrack before sending invitations, or configure its actual public HTTPS URL.');
   return `${root}/?invite=${encodeURIComponent(inviteId)}&hotel=${encodeURIComponent(hotelId)}`;
 }
 
