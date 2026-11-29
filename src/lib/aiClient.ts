@@ -14,6 +14,8 @@ export interface PackageExtractionResult {
 }
 
 export interface FoundItemAnalysisResult {
+  roomNumber?: string;
+  locationFound?: string;
   category: string;
   itemType: string;
   color: string;
