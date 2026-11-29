@@ -5,6 +5,7 @@ on:
       - 'src/**'
       - 'server.ts'
       - 'server/**'
+      - 'ai-reliability.test.ts'
       - 'found-item-ai.test.ts'
       - 'private-media.test.ts'
       - 'claim-matches.test.ts'
@@ -34,6 +35,7 @@ jobs:
           java-version: '21'
       - run: npm install --no-audit --no-fund
       - run: npm run lint
+      - run: npx tsx ai-reliability.test.ts
       - run: npm run build
       - run: npx tsx found-room-label.test.ts
       - run: npx tsx found-item-ai.test.ts

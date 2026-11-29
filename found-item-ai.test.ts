@@ -26,7 +26,7 @@ async function main() {
     [{ status: 403 }, 'AI_ACCESS'],
     [{ status: 404 }, 'AI_MODEL_UNAVAILABLE'],
     [new Error('AI_TIMEOUT'), 'AI_TIMEOUT'],
-    [{ status: 500 }, 'AI_FAILED'],
+    [{ status: 500 }, 'AI_TRANSIENT'],
   ] as const) {
     attempts.length = 0;
     assert.equal(classifyFoundItemError(failure), code);
