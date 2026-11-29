@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { analyzeFoundItemWithAI } from '../lib/aiClient';
-import { UNKNOWN_FINDER, normalizeFinderName } from '../lib/foundRoomLabel';
+import { UNKNOWN_FINDER, normalizeFinderName, UNKNOWN_LOCATION, normalizeFoundLocation, resolveFoundDate, parseFoundDate } from '../lib/foundRoomLabel';
 import { DEMO_SAMPLE_ASSETS } from '../lib/demoData';
 import { addDaysDateKey, formatShortDateTime, getFriendlyErrorMessage, todayDateKey } from '../lib/firebase';
 import {
@@ -108,8 +108,10 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
   const finderEditedRef = useRef(false);
   const [finderSuggested, setFinderSuggested] = useState(false);
   const [dateFound, setDateFound] = useState(todayDateKey());
+  const dateEditedRef = useRef(false);
+  const [dateSuggested, setDateSuggested] = useState(false);
   const [timeFound, setTimeFound] = useState('');
-  const [locationFound, setLocationFound] = useState('');
+  const [locationFound, setLocationFound] = useState(UNKNOWN_LOCATION);
   const [roomNumber, setRoomNumber] = useState('');
   const locationEditedRef = useRef(false);
   const [storageLocationId, setStorageLocationId] = useState('');
@@ -186,8 +188,10 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
     finderEditedRef.current = false;
     setFinderSuggested(false);
     setDateFound(todayDateKey());
+    dateEditedRef.current = false;
+    setDateSuggested(false);
     setTimeFound('');
-    setLocationFound('');
+    setLocationFound(UNKNOWN_LOCATION);
     setRoomNumber('');
     locationEditedRef.current = false;
     setStorageLocationId(activeLocations[0]?.id ?? '');
@@ -232,9 +236,15 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
           setFinderSuggested(Boolean(suggestion));
         }
         const roomDetected = Boolean(result.roomNumber && result.locationFound);
-        if (roomDetected && !locationEditedRef.current && !roomNumber && !locationFound) {
-          setRoomNumber((current) => current || result.roomNumber || '');
-          setLocationFound((current) => current || result.locationFound || '');
+        if (!locationEditedRef.current && result.tagExtractionAvailable !== false) {
+          setRoomNumber(result.roomNumber || '');
+          setLocationFound(normalizeFoundLocation(result.locationFound));
+        }
+        if (!dateEditedRef.current && result.tagExtractionAvailable !== false) {
+          const today = todayDateKey();
+          const suggested = parseFoundDate(result.dateFound);
+          setDateFound(resolveFoundDate(suggested, today));
+          setDateSuggested(Boolean(suggested && suggested <= today));
         }
         if (result.isSensitiveDocumentOrValuable) {
           setIsSensitive(true);
@@ -245,7 +255,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
           const safeLoc = activeLocations.find((l) => l.isRestricted);
           if (safeLoc) setStorageLocationId(safeLoc.id);
         }
-        setAiMessage(result.tagExtractionAvailable === false ? `AI item description generated (${result.modelUsed}). Handwritten tag extraction is temporarily unavailable; verify and enter room and finder details manually.` : `AI description generated (${result.modelUsed}). ${roomDetected ? 'Room tag detected; verify the room and location before saving. ' : ''}Edit any field before saving.`);
+        setAiMessage(result.tagExtractionAvailable === false ? `AI item description generated (${result.modelUsed}). Handwritten tag extraction is temporarily unavailable; verify and enter location, finder, and date details manually.` : `AI description generated (${result.modelUsed}). ${roomDetected ? 'Room tag detected; verify the room and location before saving. ' : ''}Edit any field before saving.`);
       } catch (aiErr) {
         setAiMessage(
           getFriendlyErrorMessage(aiErr, 'AI analysis unavailable. Describe the item manually.')
@@ -263,8 +273,8 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
     if (submittingItem) return;
     setLogError(null);
 
-    if (!itemType.trim() || !description.trim() || !locationFound.trim()) {
-      setLogError('Item type, description, and location found are required.');
+    if (!itemType.trim() || !description.trim()) {
+      setLogError('Item type and description are required.');
       return;
     }
     const chosenLoc = activeLocations.find((l) => l.id === storageLocationId);
@@ -300,9 +310,9 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
         keywords,
         isSensitive,
         foundByName: normalizeFinderName(foundByName),
-        dateFound,
+        dateFound: resolveFoundDate(dateFound, todayDateKey()),
         timeFound,
-        locationFound,
+        locationFound: normalizeFoundLocation(locationFound),
         roomNumber,
         storageLocation: chosenLoc,
         condition,
@@ -921,17 +931,17 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
 
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Location Found *
+                    Location Found
                   </label>
                   <input
                     type="text"
-                    required
                     maxLength={160}
                     value={locationFound}
                     onChange={(e) => { locationEditedRef.current = true; setLocationFound(e.target.value); }}
-                    placeholder="e.g., Lobby Lounge, Room 614"
+                    placeholder="e.g., Lobby Lounge, Room 614, or Unknown"
                     className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
                   />
+                  <button type="button" aria-pressed={locationFound === UNKNOWN_LOCATION} onClick={() => { locationEditedRef.current = true; setLocationFound(UNKNOWN_LOCATION); setRoomNumber(''); }} className="mt-2 min-h-[44px] px-3 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-100">Unknown</button>
                 </div>
 
                 <div>
@@ -953,11 +963,12 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                   </label>
                   <input
                     type="date"
-                    required
+                    max={todayDateKey()}
                     value={dateFound}
-                    onChange={(e) => setDateFound(e.target.value)}
+                    onChange={(e) => { dateEditedRef.current = true; setDateSuggested(false); setDateFound(e.target.value); }}
                     className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
                   />
+                  <p className="mt-1 text-xs text-slate-600">{dateSuggested ? 'AI suggested the date from the photographed tag. Verify before saving.' : 'Defaults to today if no found date is known. Edit if needed.'}</p>
                 </div>
 
                 <div>
