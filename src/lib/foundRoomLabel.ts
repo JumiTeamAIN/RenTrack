@@ -16,3 +16,11 @@ export function parseFoundBySuggestion(raw: unknown, evidence: unknown, roomLabe
   if (!/^[\p{L}\p{M}][\p{L}\p{M} .’'-]*$/u.test(name) || /^(unknown|not sure|none|n\/a|guest|employee|housekeeping)$/i.test(name)) return '';
   return name;
 }
+
+// A missing finder must never silently inherit the logging employee's identity.
+export const UNKNOWN_FINDER = 'Unknown';
+export function normalizeFinderName(raw: unknown): string {
+  if (typeof raw !== 'string') return UNKNOWN_FINDER;
+  const name = raw.trim();
+  return !name || /^unknown$/i.test(name) ? UNKNOWN_FINDER : name.slice(0, 120);
+}
