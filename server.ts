@@ -1124,7 +1124,7 @@ async function createApp() {
               typeof parsed.sensitiveReason === 'string' ? parsed.sensitiveReason.slice(0, 200).trim() : '',
             modelUsed: model,
           };
-        }, 25000, 0))
+        }, 45000, 0))
       );
 
       res.json(result);
