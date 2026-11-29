@@ -406,6 +406,26 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // Transfers validate only the changed operational fields, not unrelated intake
+    // or historical photo metadata. The destination must exist at this property.
+    function validLostFoundTransfer(data, old, hotelId, itemId) {
+      let location = /databases/$(database)/documents/hotels/$(hotelId)/storage_locations/$(data.storageLocationId);
+      return old.id == itemId && old.hotelId == hotelId
+        && isValidRole(employeeRole(hotelId))
+        && !(old.status in ['Claimed', 'Shipped', 'Donated', 'Disposed'])
+        && data.status in ['Unclaimed', 'Potential Match', 'Claim Pending', 'Awaiting Shipment', 'Pending Disposal', 'Transferred']
+        && data.diff(old).affectedKeys().hasOnly(['storageLocationId', 'storageLocationName', 'status', 'notes', 'updatedAt'])
+        && isValidId(data.storageLocationId)
+        && isStringBounded(data.storageLocationName, 1, 120)
+        && (!data.keys().hasAny(['notes']) || isStringBounded(data.notes, 0, 1000))
+        && data.updatedAt == request.time
+        && exists(location)
+        && get(location).data.hotelId == hotelId
+        && get(location).data.id == data.storageLocationId
+        && get(location).data.active == true
+        && get(location).data.name == data.storageLocationName;
+    }
+
     function isValidLostFound(data, hotelId, itemId) {
       return data.keys().hasAll([
           'id', 'hotelId', 'itemCode', 'category', 'itemType', 'description', 'keywords',
@@ -922,7 +942,10 @@ service cloud.firestore {
           && (((incoming().status in ['Claimed', 'Shipped']) && incoming().status != existing().status
               || incoming().diff(existing()).affectedKeys().hasAny(['releasedByUid', 'releasedByName', 'releasedToName', 'releaseVerificationMethod', 'releaseMethod', 'releaseSignatureData', 'releasedAt']))
             ? validLostFoundRelease(incoming(), existing(), hotelId, itemId)
-            : (isValidLostFound(incoming(), hotelId, itemId)
+            : ((incoming().diff(existing()).affectedKeys().hasOnly(['storageLocationId', 'storageLocationName', 'status', 'notes', 'updatedAt'])
+                && incoming().status in ['Unclaimed', 'Potential Match', 'Claim Pending', 'Awaiting Shipment', 'Pending Disposal', 'Transferred'])
+              ? validLostFoundTransfer(incoming(), existing(), hotelId, itemId)
+              : (isValidLostFound(incoming(), hotelId, itemId)
           && incoming().id == existing().id
           && incoming().hotelId == existing().hotelId
           && incoming().itemCode == existing().itemCode
@@ -959,7 +982,7 @@ service cloud.firestore {
               )
             )
           )
-            ));
+            )));
 
         allow delete: if isValidId(hotelId) && isValidId(itemId) && isDemoOwner(hotelId);
       }

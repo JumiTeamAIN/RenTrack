@@ -1457,6 +1457,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                     e.preventDefault();
                     const loc = activeLocations.find((l) => l.id === transferLocId);
                     if (!loc || drawerBusy) return;
+                    setDrawerError(null);
                     setDrawerBusy(true);
                     transferLostFoundLocation({
                       hotelId: hotel.id,
