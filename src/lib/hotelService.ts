@@ -3,17 +3,21 @@ import {
   getDoc,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
 import {
   addDaysDateKey,
+  auth,
   currentMonthKey,
   db,
   handleFirestoreError,
   OperationType,
   todayDateKey,
+  toDate,
 } from './firebase';
+import { clearCachedGmailAccessToken } from './gmailAuth';
 import {
   BLUEPRINT_LIMITS,
   DEFAULT_DEPARTMENTS,
@@ -23,16 +27,158 @@ import {
   type EmployeeRecord,
   type GuestClaimReport,
   type HotelProperty,
+  type InviteEmailDeliveryStatus,
   type LostFoundItem,
   type LostFoundStatus,
   type MediaRef,
   type PackageCondition,
   type PackageRecord,
   type PackageStatus,
+  type PlatformOnboardingSettings,
   type RecipientType,
   type StorageLocation,
   type UserRole,
 } from '../types';
+
+export const BOOTSTRAP_PLATFORM_OWNER_EMAIL = 'jumi@teamain.org';
+
+export const DEFAULT_PLATFORM_ONBOARDING: PlatformOnboardingSettings = {
+  id: 'onboarding',
+  liveOnboardingEnabled: true,
+  requireAdminApprovalForNewHotels: false,
+  allowedAdminEmails: [],
+  subscriptionBillingActive: false,
+  defaultTrialDays: 14,
+};
+
+export const DEFAULT_PUBLISHED_APP_URL =
+  'https://ais-pre-ritwrfpcuz7h3alahlsqct-38458688282.us-west2.run.app';
+export const INVITE_EXPIRY_DAYS = 7;
+const EMAIL_REGEX = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+
+export interface InviteDeliveryOutcome {
+  delivered: boolean;
+  status: InviteEmailDeliveryStatus;
+  senderEmail?: string;
+  messageId?: string;
+  error?: string;
+  inviteUrl: string;
+  authRequired?: boolean;
+}
+
+export function isValidEmployeeEmail(email: string): boolean {
+  const trimmed = email.trim();
+  return trimmed.length >= 3 && trimmed.length <= 254 && EMAIL_REGEX.test(trimmed);
+}
+
+export function getPublishedAppBaseUrl(serverProvidedUrl?: string): string {
+  const candidates = [
+    serverProvidedUrl,
+    (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_PUBLIC_APP_URL,
+  ];
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    try {
+      const parsed = new URL(candidate.trim());
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
+      if (parsed.hostname.startsWith('ais-dev-')) {
+        parsed.hostname = parsed.hostname.replace(/^ais-dev-/, 'ais-pre-');
+      }
+      return parsed.toString().replace(/\/+$/, '');
+    } catch {
+      continue;
+    }
+  }
+  return DEFAULT_PUBLISHED_APP_URL;
+}
+
+export function buildInvitationLink(
+  hotelId: string,
+  inviteId: string,
+  serverProvidedUrl?: string
+): string {
+  const base = getPublishedAppBaseUrl(serverProvidedUrl);
+  return `${base}/?invite=${encodeURIComponent(inviteId)}&hotel=${encodeURIComponent(hotelId)}`;
+}
+
+function formatRoleLabelClient(role: UserRole): string {
+  switch (role) {
+    case 'hotel_admin':
+      return 'Hotel Administrator';
+    case 'manager':
+      return 'Manager';
+    default:
+      return 'Associate';
+  }
+}
+
+export function buildGmailComposeFallbackUrl(params: {
+  toEmail: string;
+  recipientDisplayName?: string;
+  hotelId: string;
+  hotelName: string;
+  department: string;
+  role: UserRole;
+  inviterName?: string;
+  inviteId: string;
+  publicAppUrl?: string;
+}): string {
+  const cleanEmail = params.toEmail.trim().toLowerCase();
+  const inviteUrl = buildInvitationLink(params.hotelId, params.inviteId, params.publicAppUrl);
+  const greeting = params.recipientDisplayName?.trim()
+    ? `Hello ${params.recipientDisplayName.trim()},`
+    : 'Hello,';
+  const inviterLine = params.inviterName?.trim()
+    ? `${params.inviterName.trim()} has invited you to join ${params.hotelName} on RenTrack by Team AIN.`
+    : `You have been invited to join ${params.hotelName} on RenTrack by Team AIN.`;
+
+  const body = [
+    'RenTrack by Team AIN — Capture. Track. Return.',
+    '',
+    greeting,
+    '',
+    inviterLine,
+    '',
+    `Property: ${params.hotelName}`,
+    `Assigned Department: ${params.department}`,
+    `Assigned Role: ${formatRoleLabelClient(params.role)}`,
+    ...(params.inviterName?.trim() ? [`Invited By: ${params.inviterName.trim()}`] : []),
+    `Invited Email Account: ${cleanEmail}`,
+    '',
+    'Join Your Team:',
+    inviteUrl,
+    '',
+    `Sign in with your RenTrack account (or create an account and verify ${cleanEmail}, or use Continue with Google) and confirm your invitation to join ${params.hotelName}.`,
+  ].join('\n');
+
+  const query = new URLSearchParams({
+    view: 'cm',
+    fs: '1',
+    to: cleanEmail,
+    su: "You're invited to join your hotel team on RenTrack",
+    body,
+  });
+  return `https://mail.google.com/mail/?${query.toString()}`;
+}
+
+export function isInviteExpired(
+  invite: Pick<EmployeeInvite, 'expiresAt'>,
+  nowMs: number = Date.now()
+): boolean {
+  const expDate = toDate(invite.expiresAt);
+  if (!expDate) return false;
+  return expDate.getTime() <= nowMs;
+}
+
+export function getEffectiveInviteStatus(
+  invite: Pick<EmployeeInvite, 'status' | 'expiresAt'>,
+  nowMs: number = Date.now()
+): 'pending' | 'accepted' | 'revoked' | 'expired' {
+  if (invite.status === 'accepted') return 'accepted';
+  if (invite.status === 'revoked') return 'revoked';
+  if (isInviteExpired(invite, nowMs)) return 'expired';
+  return 'pending';
+}
 
 export function makeSafeId(prefix: string): string {
   const rand = crypto.randomUUID().replace(/-/g, '').slice(0, 12);
@@ -162,8 +308,7 @@ export async function createNewHotelProperty(params: {
   try {
     await batch1.commit();
 
-    // Seed default storage locations now that owner is committed as active hotel_admin
-    const batch2 = writeBatch(db);
+    // Seed default storage locations now that owner is committed as active hotel_admin (max 4/batch)
     const defaultLocations = [
       { name: 'Front Desk Cabinet A', code: 'LOC-FD-A', zone: 'Front Desk', isRestricted: false },
       { name: 'Front Desk Shelf B-03', code: 'LOC-FD-B03', zone: 'Front Desk', isRestricted: false },
@@ -172,23 +317,26 @@ export async function createNewHotelProperty(params: {
       { name: 'Valuables Safe', code: 'LOC-SAFE-01', zone: 'Security', isRestricted: true },
     ];
 
-    for (const loc of defaultLocations) {
-      const locId = makeSafeId('loc');
-      batch2.set(doc(db, 'hotels', hotelId, 'storage_locations', locId), {
-        id: locId,
-        hotelId,
-        name: loc.name,
-        code: loc.code,
-        zone: loc.zone,
-        isRestricted: loc.isRestricted,
-        active: true,
-        qrPayload: `rentrack://loc/${hotelId}/${locId}`,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+    for (let i = 0; i < defaultLocations.length; i += 4) {
+      const batch2 = writeBatch(db);
+      for (const loc of defaultLocations.slice(i, i + 4)) {
+        const locId = makeSafeId('loc');
+        batch2.set(doc(db, 'hotels', hotelId, 'storage_locations', locId), {
+          id: locId,
+          hotelId,
+          name: loc.name,
+          code: loc.code,
+          zone: loc.zone,
+          isRestricted: loc.isRestricted,
+          active: true,
+          qrPayload: `rentrack://loc/${hotelId}/${locId}`,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch2.commit();
     }
 
-    await batch2.commit();
     return hotelId;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `hotels/${hotelId}`);
@@ -201,6 +349,19 @@ export async function acceptEmployeeInvite(params: {
   displayName: string;
   invite: EmployeeInvite;
 }): Promise<void> {
+  if (params.invite.status === 'revoked') {
+    throw new Error('This invitation has been revoked by a Hotel Administrator.');
+  }
+  if (params.invite.status === 'accepted') {
+    throw new Error('This invitation has already been accepted.');
+  }
+  if (isInviteExpired(params.invite)) {
+    throw new Error('This invitation has expired. Please ask your Hotel Administrator to resend it.');
+  }
+  if (params.email.trim().toLowerCase() !== params.invite.email.trim().toLowerCase()) {
+    throw new Error('Sign in with the exact email address that received this invitation.');
+  }
+
   const batch = writeBatch(db);
   const cleanName = clampStr(params.displayName, BLUEPRINT_LIMITS.nameMax) || params.email;
 
@@ -220,6 +381,7 @@ export async function acceptEmployeeInvite(params: {
 
   batch.update(doc(db, 'hotels', params.invite.hotelId, 'invites', params.invite.id), {
     status: 'accepted',
+    acceptedAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
 
@@ -801,6 +963,158 @@ export async function saveStorageLocation(params: {
   }
 }
 
+async function requestInvitationEmailDelivery(
+  hotelId: string,
+  inviteId: string,
+  gmailAccessToken?: string,
+  publicAppUrl?: string
+): Promise<InviteDeliveryOutcome> {
+  const fallbackUrl = buildInvitationLink(hotelId, inviteId, publicAppUrl);
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    return {
+      delivered: false,
+      status: 'failed',
+      error: 'Authentication session is missing. Please sign in again.',
+      inviteUrl: fallbackUrl,
+    };
+  }
+
+  const cleanGmailToken = gmailAccessToken?.trim() ?? '';
+  if (!cleanGmailToken) {
+    return {
+      delivered: false,
+      status: 'not_sent',
+      error: 'Gmail sending authorization was not provided.',
+      inviteUrl: fallbackUrl,
+      authRequired: true,
+    };
+  }
+
+  try {
+    const token = await currentUser.getIdToken();
+    const res = await fetch('/api/invitations/send', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'X-Gmail-Access-Token': cleanGmailToken,
+      },
+      body: JSON.stringify({ hotelId, inviteId }),
+    });
+
+    const data = (await res.json().catch(() => ({}))) as {
+      delivered?: unknown;
+      status?: unknown;
+      senderEmail?: unknown;
+      messageId?: unknown;
+      error?: unknown;
+      inviteUrl?: unknown;
+    };
+
+    const resolvedUrl =
+      typeof data.inviteUrl === 'string' && data.inviteUrl.startsWith('http')
+        ? data.inviteUrl
+        : fallbackUrl;
+
+    if (
+      res.ok &&
+      data.delivered === true &&
+      data.status === 'sent' &&
+      typeof data.messageId === 'string' &&
+      data.messageId.length > 0
+    ) {
+      return {
+        delivered: true,
+        status: 'sent',
+        senderEmail:
+          typeof data.senderEmail === 'string' && data.senderEmail.trim()
+            ? data.senderEmail.trim().toLowerCase()
+            : undefined,
+        messageId: data.messageId.slice(0, 200),
+        inviteUrl: resolvedUrl,
+      };
+    }
+
+    const authRequired = res.status === 401 || res.status === 403 || data.status === 'auth_required';
+    if (authRequired) {
+      clearCachedGmailAccessToken();
+    }
+
+    const errMsg =
+      typeof data.error === 'string' && data.error.trim()
+        ? data.error.trim().slice(0, 400)
+        : `Email server returned HTTP ${res.status}.`;
+
+    return {
+      delivered: false,
+      status: 'failed',
+      error: errMsg,
+      inviteUrl: resolvedUrl,
+      authRequired,
+    };
+  } catch {
+    return {
+      delivered: false,
+      status: 'failed',
+      error: 'Unable to reach the RenTrack email delivery service.',
+      inviteUrl: fallbackUrl,
+    };
+  }
+}
+
+async function recordInvitationDeliveryOutcome(params: {
+  hotelId: string;
+  inviteId: string;
+  actor: EmployeeRecord;
+  previousAttempts: number;
+  delivery: InviteDeliveryOutcome;
+  actionName: 'email_sent' | 'email_delivery_failed' | 'invite_resent';
+}): Promise<void> {
+  const batch = writeBatch(db);
+  const nextAttempts = Math.min(1000, Math.max(1, (params.previousAttempts || 0) + 1));
+  const inviteRef = doc(db, 'hotels', params.hotelId, 'invites', params.inviteId);
+
+  const updates: Record<string, unknown> = {
+    emailDeliveryStatus: params.delivery.status,
+    emailAttemptCount: nextAttempts,
+    lastEmailAttemptAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (params.delivery.delivered && params.delivery.messageId) {
+    updates.emailSentAt = serverTimestamp();
+    updates.emailMessageId = clampStr(params.delivery.messageId, 200);
+    if (params.delivery.senderEmail) {
+      updates.senderEmail = clampStr(params.delivery.senderEmail, 254);
+    }
+    updates.emailDeliveryError = '';
+  } else {
+    updates.emailDeliveryError = clampStr(params.delivery.error || 'Email delivery failed.', 400);
+  }
+
+  batch.update(inviteRef, updates);
+
+  const senderSuffix = params.delivery.senderEmail ? ` from ${params.delivery.senderEmail}` : '';
+  const audit = buildAuditLogEntry({
+    hotelId: params.hotelId,
+    entityType: 'employee',
+    entityId: params.inviteId,
+    action: params.actionName,
+    actor: params.actor,
+    summary: params.delivery.delivered
+      ? `Delivered employee invitation email via Gmail${senderSuffix} (attempt ${nextAttempts})`
+      : `Invitation email delivery failed (attempt ${nextAttempts})`,
+  });
+  batch.set(doc(db, 'hotels', params.hotelId, 'audit_logs', audit.id), audit.data);
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `hotels/${params.hotelId}/invites/${params.inviteId}`);
+  }
+}
+
 export async function inviteEmployeeToHotel(params: {
   hotel: HotelProperty;
   actor: EmployeeRecord;
@@ -808,37 +1122,246 @@ export async function inviteEmployeeToHotel(params: {
   displayName?: string;
   role: UserRole;
   department: string;
-}): Promise<void> {
-  const id = makeSafeId('inv');
+  existingEmployees?: EmployeeRecord[];
+  existingInvites?: EmployeeInvite[];
+  gmailAccessToken?: string;
+  skipEmailDelivery?: boolean;
+  publicAppUrl?: string;
+}): Promise<{
+  inviteId: string;
+  reusedExisting: boolean;
+  delivery: InviteDeliveryOutcome;
+}> {
+  if (params.actor.role !== 'hotel_admin' || params.actor.status !== 'active') {
+    throw new Error('Only active Hotel Administrators can send employee invitations.');
+  }
+  const normalizedEmail = params.email.trim().toLowerCase();
+  if (!isValidEmployeeEmail(normalizedEmail)) {
+    throw new Error('Please enter a valid employee email address.');
+  }
+
+  const activeMatch = params.existingEmployees?.find(
+    (emp) => emp.email.trim().toLowerCase() === normalizedEmail && emp.status === 'active'
+  );
+  if (activeMatch) {
+    throw new Error('An active employee account already exists for this email address.');
+  }
+
+  const existingPendingInvite = params.existingInvites?.find(
+    (inv) => inv.email.trim().toLowerCase() === normalizedEmail && inv.status === 'pending'
+  );
+
+  const expiresAt = Timestamp.fromDate(
+    new Date(Date.now() + INVITE_EXPIRY_DAYS * 24 * 60 * 60 * 1000)
+  );
+  const cleanName = clampStr(params.displayName, BLUEPRINT_LIMITS.nameMax);
+  const cleanDept = clampStr(params.department, 80) || 'Front Desk';
+  const cleanInviterName = clampStr(params.actor.displayName, BLUEPRINT_LIMITS.nameMax);
+
+  const inviteId = existingPendingInvite ? existingPendingInvite.id : makeSafeId('inv');
+  const reusedExisting = Boolean(existingPendingInvite);
   const batch = writeBatch(db);
-  batch.set(doc(db, 'hotels', params.hotel.id, 'invites', id), {
-    id,
-    hotelId: params.hotel.id,
-    hotelName: params.hotel.name,
-    email: params.email.trim().toLowerCase(),
-    displayName: clampStr(params.displayName, BLUEPRINT_LIMITS.nameMax),
-    role: params.role,
-    department: clampStr(params.department, 80),
-    status: 'pending',
-    invitedByUid: params.actor.uid,
-    invitedByName: clampStr(params.actor.displayName, BLUEPRINT_LIMITS.nameMax),
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-  const audit = buildAuditLogEntry({
-    hotelId: params.hotel.id,
-    entityType: 'employee',
-    entityId: id,
-    action: 'invited',
-    actor: params.actor,
-    summary: `Invited team member as ${params.role} in ${params.department}`,
-  });
-  batch.set(doc(db, 'hotels', params.hotel.id, 'audit_logs', audit.id), audit.data);
+
+  if (existingPendingInvite) {
+    batch.update(doc(db, 'hotels', params.hotel.id, 'invites', inviteId), {
+      role: params.role,
+      department: cleanDept,
+      displayName: cleanName,
+      invitedByName: cleanInviterName,
+      expiresAt,
+      updatedAt: serverTimestamp(),
+    });
+    const audit = buildAuditLogEntry({
+      hotelId: params.hotel.id,
+      entityType: 'employee',
+      entityId: inviteId,
+      action: 'invite_reissued',
+      actor: params.actor,
+      summary: `Reused pending invitation for ${normalizedEmail} (${params.role}, ${cleanDept})`,
+    });
+    batch.set(doc(db, 'hotels', params.hotel.id, 'audit_logs', audit.id), audit.data);
+  } else {
+    batch.set(doc(db, 'hotels', params.hotel.id, 'invites', inviteId), {
+      id: inviteId,
+      hotelId: params.hotel.id,
+      hotelName: params.hotel.name,
+      email: normalizedEmail,
+      displayName: cleanName,
+      role: params.role,
+      department: cleanDept,
+      status: 'pending',
+      invitedByUid: params.actor.uid,
+      invitedByName: cleanInviterName,
+      expiresAt,
+      emailDeliveryStatus: 'not_sent',
+      emailAttemptCount: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    const audit = buildAuditLogEntry({
+      hotelId: params.hotel.id,
+      entityType: 'employee',
+      entityId: inviteId,
+      action: 'invited',
+      actor: params.actor,
+      summary: `Created invitation for ${normalizedEmail} as ${params.role} in ${cleanDept}`,
+    });
+    batch.set(doc(db, 'hotels', params.hotel.id, 'audit_logs', audit.id), audit.data);
+  }
 
   try {
     await batch.commit();
   } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `hotels/${params.hotel.id}/invites/${id}`);
+    handleFirestoreError(
+      err,
+      reusedExisting ? OperationType.UPDATE : OperationType.CREATE,
+      `hotels/${params.hotel.id}/invites/${inviteId}`
+    );
+  }
+
+  const inviteUrl = buildInvitationLink(params.hotel.id, inviteId, params.publicAppUrl);
+
+  if (params.skipEmailDelivery || !params.gmailAccessToken?.trim()) {
+    return {
+      inviteId,
+      reusedExisting,
+      delivery: {
+        delivered: false,
+        status: 'not_sent',
+        inviteUrl,
+      },
+    };
+  }
+
+  const delivery = await requestInvitationEmailDelivery(
+    params.hotel.id,
+    inviteId,
+    params.gmailAccessToken,
+    params.publicAppUrl
+  );
+
+  await recordInvitationDeliveryOutcome({
+    hotelId: params.hotel.id,
+    inviteId,
+    actor: params.actor,
+    previousAttempts: existingPendingInvite?.emailAttemptCount ?? 0,
+    delivery,
+    actionName: delivery.delivered ? 'email_sent' : 'email_delivery_failed',
+  });
+
+  return {
+    inviteId,
+    reusedExisting,
+    delivery,
+  };
+}
+
+export async function resendEmployeeInvitation(params: {
+  hotel: HotelProperty;
+  actor: EmployeeRecord;
+  invite: EmployeeInvite;
+  gmailAccessToken?: string;
+  skipEmailDelivery?: boolean;
+  publicAppUrl?: string;
+}): Promise<{ inviteId: string; delivery: InviteDeliveryOutcome }> {
+  if (params.actor.role !== 'hotel_admin' || params.actor.status !== 'active') {
+    throw new Error('Only active Hotel Administrators can resend employee invitations.');
+  }
+  if (params.invite.status === 'accepted') {
+    throw new Error('This invitation has already been accepted.');
+  }
+  if (params.invite.status === 'revoked') {
+    throw new Error('Revoked invitations cannot be resent. Create a new invitation instead.');
+  }
+
+  const freshExpiry = Timestamp.fromDate(
+    new Date(Date.now() + INVITE_EXPIRY_DAYS * 24 * 60 * 60 * 1000)
+  );
+  try {
+    await updateDoc(doc(db, 'hotels', params.hotel.id, 'invites', params.invite.id), {
+      expiresAt: freshExpiry,
+      invitedByName: clampStr(params.actor.displayName, BLUEPRINT_LIMITS.nameMax),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      OperationType.UPDATE,
+      `hotels/${params.hotel.id}/invites/${params.invite.id}`
+    );
+  }
+
+  const inviteUrl = buildInvitationLink(params.hotel.id, params.invite.id, params.publicAppUrl);
+
+  if (params.skipEmailDelivery || !params.gmailAccessToken?.trim()) {
+    return {
+      inviteId: params.invite.id,
+      delivery: {
+        delivered: false,
+        status: 'not_sent',
+        inviteUrl,
+      },
+    };
+  }
+
+  const delivery = await requestInvitationEmailDelivery(
+    params.hotel.id,
+    params.invite.id,
+    params.gmailAccessToken,
+    params.publicAppUrl
+  );
+
+  await recordInvitationDeliveryOutcome({
+    hotelId: params.hotel.id,
+    inviteId: params.invite.id,
+    actor: params.actor,
+    previousAttempts: params.invite.emailAttemptCount ?? 0,
+    delivery,
+    actionName: 'invite_resent',
+  });
+
+  return {
+    inviteId: params.invite.id,
+    delivery,
+  };
+}
+
+export async function revokeEmployeeInvitation(params: {
+  hotelId: string;
+  actor: EmployeeRecord;
+  invite: EmployeeInvite;
+}): Promise<void> {
+  if (params.actor.role !== 'hotel_admin' || params.actor.status !== 'active') {
+    throw new Error('Only active Hotel Administrators can revoke employee invitations.');
+  }
+  if (params.invite.status === 'accepted') {
+    throw new Error('Accepted invitations cannot be revoked.');
+  }
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'hotels', params.hotelId, 'invites', params.invite.id), {
+    status: 'revoked',
+    revokedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  const audit = buildAuditLogEntry({
+    hotelId: params.hotelId,
+    entityType: 'employee',
+    entityId: params.invite.id,
+    action: 'invite_revoked',
+    actor: params.actor,
+    summary: `Revoked property invitation for ${params.invite.email}`,
+  });
+  batch.set(doc(db, 'hotels', params.hotelId, 'audit_logs', audit.id), audit.data);
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      OperationType.UPDATE,
+      `hotels/${params.hotelId}/invites/${params.invite.id}`
+    );
   }
 }
 
@@ -936,5 +1459,66 @@ export async function updateActiveHotelPointer(uid: string, hotelId: string): Pr
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export function isPlatformOwnerEmail(email?: string | null): boolean {
+  return typeof email === 'string' && email.trim().toLowerCase() === BOOTSTRAP_PLATFORM_OWNER_EMAIL;
+}
+
+export function isUserAuthorizedForLiveOnboarding(params: {
+  email?: string | null;
+  isPlatformOwner: boolean;
+  platformOnboarding: PlatformOnboardingSettings;
+  hasExistingLiveAdminMembership: boolean;
+}): boolean {
+  if (params.isPlatformOwner) return true;
+  if (!params.platformOnboarding.liveOnboardingEnabled) {
+    return false;
+  }
+  if (!params.platformOnboarding.requireAdminApprovalForNewHotels) {
+    return true;
+  }
+  if (params.hasExistingLiveAdminMembership) {
+    return true;
+  }
+  const cleanEmail = (params.email ?? '').trim().toLowerCase();
+  if (!cleanEmail) return false;
+  return params.platformOnboarding.allowedAdminEmails
+    .map((e) => e.trim().toLowerCase())
+    .includes(cleanEmail);
+}
+
+export async function savePlatformOnboardingSettings(params: {
+  actorUid: string;
+  liveOnboardingEnabled: boolean;
+  requireAdminApprovalForNewHotels: boolean;
+  allowedAdminEmails: string[];
+  subscriptionBillingActive: boolean;
+  defaultTrialDays: number;
+}): Promise<void> {
+  const cleanEmails = Array.from(
+    new Set(
+      params.allowedAdminEmails
+        .map((e) => e.trim().toLowerCase())
+        .filter((e) => isValidEmployeeEmail(e))
+    )
+  ).slice(0, 50);
+
+  const payload = {
+    id: 'onboarding',
+    liveOnboardingEnabled: Boolean(params.liveOnboardingEnabled),
+    requireAdminApprovalForNewHotels: Boolean(params.requireAdminApprovalForNewHotels),
+    allowedAdminEmails: cleanEmails,
+    subscriptionBillingActive: Boolean(params.subscriptionBillingActive),
+    defaultTrialDays: Math.max(1, Math.min(365, Math.round(params.defaultTrialDays || 14))),
+    updatedByUid: params.actorUid,
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'platform_settings', 'onboarding'), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'platform_settings/onboarding');
   }
 }

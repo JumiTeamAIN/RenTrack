@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { extractPackageWithAI } from '../lib/aiClient';
 import { DEMO_SAMPLE_ASSETS } from '../lib/demoData';
-import { formatShortDateTime, toDate, todayDateKey } from '../lib/firebase';
+import { formatShortDateTime, getFriendlyErrorMessage, toDate, todayDateKey } from '../lib/firebase';
 import {
   correctPackageRecord,
   createPackageRecord,
@@ -224,13 +224,11 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
       } catch (aiErr) {
         setAiExtractedFlag(false);
         setAiNotice(
-          aiErr instanceof Error
-            ? aiErr.message
-            : 'AI extraction unavailable. Complete fields manually.'
+          getFriendlyErrorMessage(aiErr, 'AI extraction unavailable. Complete fields manually.')
         );
       }
     } catch (err) {
-      setIntakeError(err instanceof Error ? err.message : 'Unable to process image.');
+      setIntakeError(getFriendlyErrorMessage(err, 'Unable to process the selected label image.'));
     } finally {
       setProcessingAI(false);
     }
@@ -293,7 +291,7 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
       setIntakeOpen(false);
       resetIntakeForm();
     } catch (err) {
-      setIntakeError(err instanceof Error ? err.message : 'Failed to save package.');
+      setIntakeError(getFriendlyErrorMessage(err, 'Unable to save package record right now.'));
     } finally {
       setSubmittingIntake(false);
     }
@@ -396,7 +394,7 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
       });
       setSelectedPkg(null);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Unable to release package.');
+      setActionError(getFriendlyErrorMessage(err, 'Unable to complete package release right now.'));
     } finally {
       setActionBusy(false);
     }
@@ -423,7 +421,7 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
       });
       setSelectedPkg(null);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Unable to update package.');
+      setActionError(getFriendlyErrorMessage(err, 'Unable to update package location right now.'));
     } finally {
       setActionBusy(false);
     }
@@ -454,7 +452,7 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
       });
       setSelectedPkg(null);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Unable to save correction.');
+      setActionError(getFriendlyErrorMessage(err, 'Unable to save package correction right now.'));
     } finally {
       setActionBusy(false);
     }

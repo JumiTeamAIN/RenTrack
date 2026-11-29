@@ -238,7 +238,7 @@
     },
     "EmployeeInvite": {
       "title": "EmployeeInvite",
-      "description": "Pending invitation for an employee email to join a specific hotel property.",
+      "description": "Property-scoped employee invitation with expiration, acceptance, revocation, and honest email delivery telemetry.",
       "type": "object",
       "properties": {
         "id": {
@@ -286,6 +286,46 @@
         "invitedByName": {
           "type": "string",
           "maxLength": 120
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "acceptedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "revokedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "emailDeliveryStatus": {
+          "type": "string",
+          "enum": ["not_sent", "sent", "failed", "not_configured"]
+        },
+        "emailAttemptCount": {
+          "type": "integer"
+        },
+        "lastEmailAttemptAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "emailSentAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "emailMessageId": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "senderEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "emailDeliveryError": {
+          "type": "string",
+          "maxLength": 400
         },
         "createdAt": {
           "type": "string",
@@ -885,6 +925,95 @@
         }
       },
       "required": ["id", "hotelId", "entityType", "entityId", "action", "actorUid", "actorName", "actorRole", "actorDepartment", "summary", "createdAt"]
+    },
+    "PlatformOnboardingSettings": {
+      "title": "PlatformOnboardingSettings",
+      "description": "Platform-level hotel onboarding authorization and subscription readiness settings.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "enum": ["onboarding"]
+        },
+        "liveOnboardingEnabled": {
+          "type": "boolean"
+        },
+        "requireAdminApprovalForNewHotels": {
+          "type": "boolean"
+        },
+        "allowedAdminEmails": {
+          "type": "array"
+        },
+        "subscriptionBillingActive": {
+          "type": "boolean"
+        },
+        "defaultTrialDays": {
+          "type": "integer"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "liveOnboardingEnabled",
+        "requireAdminApprovalForNewHotels",
+        "allowedAdminEmails",
+        "subscriptionBillingActive",
+        "defaultTrialDays",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "PlatformOwnerRecord": {
+      "title": "PlatformOwnerRecord",
+      "description": "Platform Owner role registry separate from hotel-level memberships.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["platform_owner"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "deactivated"]
+        },
+        "grantedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -927,6 +1056,14 @@
     "/hotels/{hotelId}/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLogEntry" },
       "description": "Immutable operational audit logs isolated by hotel."
+    },
+    "/platform_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/PlatformOnboardingSettings" },
+      "description": "Platform-level onboarding authorization and subscription readiness settings."
+    },
+    "/platform_owners/{ownerUid}": {
+      "schema": { "$ref": "#/entities/PlatformOwnerRecord" },
+      "description": "Platform Owner role records."
     }
   }
 }

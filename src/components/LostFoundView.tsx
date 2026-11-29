@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { analyzeFoundItemWithAI } from '../lib/aiClient';
 import { DEMO_SAMPLE_ASSETS } from '../lib/demoData';
-import { addDaysDateKey, formatShortDateTime, todayDateKey } from '../lib/firebase';
+import { addDaysDateKey, formatShortDateTime, getFriendlyErrorMessage, todayDateKey } from '../lib/firebase';
 import {
   approveItemDisposition,
   createGuestClaimReport,
@@ -123,6 +123,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
   const [suspectedLocation, setSuspectedLocation] = useState('');
   const [claimExtra, setClaimExtra] = useState('');
   const [submittingClaim, setSubmittingClaim] = useState(false);
+  const [claimError, setClaimError] = useState<string | null>(null);
 
   // Detail Drawer
   const [selectedItem, setSelectedItem] = useState<LostFoundItem | null>(null);
@@ -230,15 +231,13 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
         setAiMessage(`AI description generated (${result.modelUsed}). Edit any field before saving.`);
       } catch (aiErr) {
         setAiMessage(
-          aiErr instanceof Error
-            ? aiErr.message
-            : 'AI analysis unavailable. Describe the item manually.'
+          getFriendlyErrorMessage(aiErr, 'AI analysis unavailable. Describe the item manually.')
         );
       } finally {
         setAnalyzingAI(false);
       }
     } catch (err) {
-      setLogError(err instanceof Error ? err.message : 'Unable to load selected photo.');
+      setLogError(getFriendlyErrorMessage(err, 'Unable to load the selected photo.'));
     }
   };
 
@@ -299,7 +298,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
       setLogOpen(false);
       resetLogForm();
     } catch (err) {
-      setLogError(err instanceof Error ? err.message : 'Failed to save found item.');
+      setLogError(getFriendlyErrorMessage(err, 'Unable to save found item record right now.'));
     } finally {
       setSubmittingItem(false);
     }
@@ -374,6 +373,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
   const handleSaveClaim = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submittingClaim) return;
+    setClaimError(null);
     setSubmittingClaim(true);
     try {
       await createGuestClaimReport({
@@ -392,6 +392,8 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
       setClaimDescription('');
       setSuspectedLocation('');
       setClaimExtra('');
+    } catch (err) {
+      setClaimError(getFriendlyErrorMessage(err, 'Unable to save guest claim report right now.'));
     } finally {
       setSubmittingClaim(false);
     }
@@ -1116,6 +1118,11 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                   className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
                 />
               </div>
+              {claimError && (
+                <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-800">
+                  {claimError}
+                </div>
+              )}
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
@@ -1345,7 +1352,9 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                       actor: employee,
                     })
                       .then(() => setSelectedItem(null))
-                      .catch((err) => setDrawerError(err instanceof Error ? err.message : 'Failed'))
+                      .catch((err) =>
+                        setDrawerError(getFriendlyErrorMessage(err, 'Unable to update item location right now.'))
+                      )
                       .finally(() => setDrawerBusy(false));
                   }}
                   className="space-y-4"
@@ -1415,7 +1424,9 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                       actor: employee,
                     })
                       .then(() => setSelectedItem(null))
-                      .catch((err) => setDrawerError(err instanceof Error ? err.message : 'Failed'))
+                      .catch((err) =>
+                        setDrawerError(getFriendlyErrorMessage(err, 'Unable to link guest claim right now.'))
+                      )
                       .finally(() => setDrawerBusy(false));
                   }}
                   className="space-y-4"
@@ -1472,7 +1483,9 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                       actor: employee,
                     })
                       .then(() => setSelectedItem(null))
-                      .catch((err) => setDrawerError(err instanceof Error ? err.message : 'Failed'))
+                      .catch((err) =>
+                        setDrawerError(getFriendlyErrorMessage(err, 'Unable to complete item release right now.'))
+                      )
                       .finally(() => setDrawerBusy(false));
                   }}
                   className="space-y-4"
@@ -1559,7 +1572,9 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                       actor: employee,
                     })
                       .then(() => setSelectedItem(null))
-                      .catch((err) => setDrawerError(err instanceof Error ? err.message : 'Failed'))
+                      .catch((err) =>
+                        setDrawerError(getFriendlyErrorMessage(err, 'Unable to record disposition approval right now.'))
+                      )
                       .finally(() => setDrawerBusy(false));
                   }}
                   className="space-y-4"

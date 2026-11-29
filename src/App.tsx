@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
   collection,
@@ -13,7 +13,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { AppShell } from './components/AppShell';
-import { AuthGate } from './components/AuthGate';
+import { AuthGate, type AuthScreenMode, type InviteLinkNotice } from './components/AuthGate';
 import { DashboardView } from './components/DashboardView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LostFoundView } from './components/LostFoundView';
@@ -29,7 +29,14 @@ import {
   testFirestoreConnection,
   toDate,
 } from './lib/firebase';
-import { updateActiveHotelPointer } from './lib/hotelService';
+import { clearCachedGmailAccessToken } from './lib/gmailAuth';
+import {
+  DEFAULT_PLATFORM_ONBOARDING,
+  isInviteExpired,
+  isPlatformOwnerEmail,
+  isUserAuthorizedForLiveOnboarding,
+  updateActiveHotelPointer,
+} from './lib/hotelService';
 import type {
   AuditLogEntry,
   EmployeeInvite,
@@ -39,16 +46,94 @@ import type {
   LostFoundItem,
   NavTab,
   PackageRecord,
+  PlatformOnboardingSettings,
+  PlatformOwnerRecord,
   StorageLocation,
   UserMembership,
   UserRole,
 } from './types';
 
+const VALID_URL_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+interface UrlAuthActionState {
+  mode: Extract<AuthScreenMode, 'confirm-reset' | 'verify-action'>;
+  oobCode: string;
+}
+
+function readInviteLinkFromUrl(): { hotelId: string; inviteId: string } | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const inviteId = params.get('invite')?.trim() ?? '';
+  const hotelId = params.get('hotel')?.trim() ?? '';
+  if (VALID_URL_ID_RE.test(inviteId) && VALID_URL_ID_RE.test(hotelId)) {
+    return { hotelId, inviteId };
+  }
+  return null;
+}
+
+function readAuthActionFromUrl(): UrlAuthActionState | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const mode = params.get('mode')?.trim();
+  const oobCode = params.get('oobCode')?.trim();
+  if (!oobCode || oobCode.length > 512) return null;
+  if (mode === 'resetPassword') {
+    return { mode: 'confirm-reset', oobCode };
+  }
+  if (mode === 'verifyEmail') {
+    return { mode: 'verify-action', oobCode };
+  }
+  return null;
+}
+
+function clearAuthActionFromUrl(): void {
+  if (typeof window === 'undefined') return;
+  const url = new URL(window.location.href);
+  let changed = false;
+  for (const key of ['mode', 'oobCode', 'apiKey', 'lang', 'continueUrl']) {
+    if (url.searchParams.has(key)) {
+      url.searchParams.delete(key);
+      changed = true;
+    }
+  }
+  if (changed) {
+    window.history.replaceState({}, '', url.pathname + (url.search ? url.search : '') + url.hash);
+  }
+}
+
+function clearInviteLinkFromUrl(): void {
+  if (typeof window === 'undefined') return;
+  const url = new URL(window.location.href);
+  if (url.searchParams.has('invite') || url.searchParams.has('hotel')) {
+    url.searchParams.delete('invite');
+    url.searchParams.delete('hotel');
+    window.history.replaceState({}, '', url.pathname + (url.search ? url.search : '') + url.hash);
+  }
+}
+
 function MainApp() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [userRefreshTick, setUserRefreshTick] = useState(0);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [authActionState, setAuthActionState] = useState<UrlAuthActionState | null>(() =>
+    readAuthActionFromUrl()
+  );
   const [activeHotelId, setActiveHotelId] = useState<string | null>(null);
   const [forceOnboarding, setForceOnboarding] = useState(false);
+  const [provisioningDemo, setProvisioningDemo] = useState(false);
+
+  const [inviteLinkParam, setInviteLinkParam] = useState<{ hotelId: string; inviteId: string } | null>(() =>
+    readInviteLinkFromUrl()
+  );
+  const [inviteLinkNotice, setInviteLinkNotice] = useState<InviteLinkNotice | null>(null);
+  const [publicAppUrl, setPublicAppUrl] = useState<string | undefined>(undefined);
+  const [gmailOAuthConfigured, setGmailOAuthConfigured] = useState<boolean | undefined>(undefined);
+
+  const [platformOnboarding, setPlatformOnboarding] = useState<PlatformOnboardingSettings>(
+    DEFAULT_PLATFORM_ONBOARDING
+  );
+  const [platformOwnerDoc, setPlatformOwnerDoc] = useState<PlatformOwnerRecord | null>(null);
 
   const [memberships, setMemberships] = useState<UserMembership[]>([]);
   const [pendingInvites, setPendingInvites] = useState<EmployeeInvite[]>([]);
@@ -70,58 +155,160 @@ function MainApp() {
   const [demoRoleOverride, setDemoRoleOverride] = useState<UserRole | null>(null);
   const [simulateOutage, setSimulateOutage] = useState(false);
 
+  const syncVerifiedUserProfile = useCallback(async (verifiedUser: User) => {
+    if (!verifiedUser.email || !verifiedUser.emailVerified || verifiedUser.isAnonymous) return;
+    try {
+      const userRef = doc(db, 'users', verifiedUser.uid);
+      const snap = await getDoc(userRef);
+      const displayName =
+        (verifiedUser.displayName || verifiedUser.email.split('@')[0] || 'Employee')
+          .trim()
+          .slice(0, 120) || 'Employee';
+      if (!snap.exists()) {
+        await setDoc(userRef, {
+          uid: verifiedUser.uid,
+          email: verifiedUser.email.toLowerCase(),
+          displayName,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(userRef, {
+          displayName,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // Ignore transient race if another tab is writing profile simultaneously
+    }
+  }, []);
+
+  const refreshUserVerification = useCallback(async () => {
+    const current = auth.currentUser;
+    if (!current || current.isAnonymous) return;
+    await current.reload();
+    await current.getIdToken(true);
+    setUser(auth.currentUser);
+    setUserRefreshTick((t) => t + 1);
+    if (auth.currentUser?.emailVerified) {
+      await syncVerifiedUserProfile(auth.currentUser);
+    }
+  }, [syncVerifiedUserProfile]);
+
+  useEffect(() => {
+    void fetch('/api/health')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { publicAppUrl?: unknown; gmailOAuthConfigured?: unknown } | null) => {
+        if (!data) return;
+        if (typeof data.publicAppUrl === 'string') setPublicAppUrl(data.publicAppUrl);
+        if (typeof data.gmailOAuthConfigured === 'boolean') {
+          setGmailOAuthConfigured(data.gmailOAuthConfigured);
+        }
+      })
+      .catch(() => {
+        // Non-blocking fallback to client defaults
+      });
+  }, []);
+
   useEffect(() => {
     void testFirestoreConnection();
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
+      clearCachedGmailAccessToken();
+
+      if (nextUser?.isAnonymous) {
+        await signOut(auth).catch(() => {});
+        setUser(null);
+        setAuthNotice('Anonymous sign-in is disabled. Sign in with your verified work email address.');
+        setAuthReady(true);
+        setActiveHotelId(null);
+        setHotel(null);
+        setEmployee(null);
+        setMemberships([]);
+        setPendingInvites([]);
+        setPlatformOwnerDoc(null);
+        return;
+      }
+
       setUser(nextUser);
+      setUserRefreshTick((t) => t + 1);
       setAuthReady(true);
+
       if (!nextUser) {
         setActiveHotelId(null);
         setHotel(null);
         setEmployee(null);
         setMemberships([]);
         setPendingInvites([]);
+        setPlatformOwnerDoc(null);
+        setPlatformOnboarding(DEFAULT_PLATFORM_ONBOARDING);
         return;
       }
 
+      setAuthNotice(null);
       if (nextUser.email && nextUser.emailVerified) {
-        try {
-          const userRef = doc(db, 'users', nextUser.uid);
-          const snap = await getDoc(userRef);
-          const displayName =
-            nextUser.displayName || nextUser.email.split('@')[0] || 'Employee';
-          if (!snap.exists()) {
-            await setDoc(userRef, {
-              uid: nextUser.uid,
-              email: nextUser.email.toLowerCase(),
-              displayName,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          } else {
-            await updateDoc(userRef, {
-              displayName,
-              updatedAt: serverTimestamp(),
-            });
-          }
-        } catch {
-          // Ignore transient race if another tab is writing profile simultaneously
-        }
+        await syncVerifiedUserProfile(nextUser);
       }
     });
     return unsub;
-  }, []);
+  }, [syncVerifiedUserProfile]);
 
-  // User profile, memberships, and pending invites listeners
+  // Platform governance & profile/membership/invites listeners (verified non-anonymous users only)
   useEffect(() => {
-    if (!authReady || !user || !user.emailVerified || !user.email) return;
+    if (!authReady || !user || user.isAnonymous || !user.emailVerified || !user.email) return;
+
+    const unsubPlatformSettings = onSnapshot(
+      doc(db, 'platform_settings', 'onboarding'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as Partial<PlatformOnboardingSettings>;
+          setPlatformOnboarding({
+            id: 'onboarding',
+            liveOnboardingEnabled:
+              typeof data.liveOnboardingEnabled === 'boolean'
+                ? data.liveOnboardingEnabled
+                : DEFAULT_PLATFORM_ONBOARDING.liveOnboardingEnabled,
+            requireAdminApprovalForNewHotels:
+              typeof data.requireAdminApprovalForNewHotels === 'boolean'
+                ? data.requireAdminApprovalForNewHotels
+                : DEFAULT_PLATFORM_ONBOARDING.requireAdminApprovalForNewHotels,
+            allowedAdminEmails: Array.isArray(data.allowedAdminEmails)
+              ? data.allowedAdminEmails.filter((e): e is string => typeof e === 'string')
+              : [],
+            subscriptionBillingActive: Boolean(data.subscriptionBillingActive),
+            defaultTrialDays:
+              typeof data.defaultTrialDays === 'number'
+                ? data.defaultTrialDays
+                : DEFAULT_PLATFORM_ONBOARDING.defaultTrialDays,
+          });
+        } else {
+          setPlatformOnboarding(DEFAULT_PLATFORM_ONBOARDING);
+        }
+      },
+      () => {
+        setPlatformOnboarding(DEFAULT_PLATFORM_ONBOARDING);
+      }
+    );
+
+    const unsubPlatformOwner = onSnapshot(
+      doc(db, 'platform_owners', user.uid),
+      (snap) => {
+        if (snap.exists()) {
+          setPlatformOwnerDoc(snap.data() as PlatformOwnerRecord);
+        } else {
+          setPlatformOwnerDoc(null);
+        }
+      },
+      () => {
+        setPlatformOwnerDoc(null);
+      }
+    );
 
     const unsubProfile = onSnapshot(
       doc(db, 'users', user.uid),
       (snap) => {
         if (snap.exists()) {
           const data = snap.data() as { activeHotelId?: string };
-          if (data.activeHotelId && !forceOnboarding) {
+          if (data.activeHotelId && !forceOnboarding && !provisioningDemo && !inviteLinkParam) {
             setActiveHotelId(data.activeHotelId);
           }
         }
@@ -134,7 +321,7 @@ function MainApp() {
       (snap) => {
         const list = snap.docs.map((d) => d.data() as UserMembership);
         setMemberships(list);
-        if (!activeHotelId && !forceOnboarding && list.length > 0) {
+        if (!activeHotelId && !forceOnboarding && !provisioningDemo && !inviteLinkParam && list.length > 0) {
           setActiveHotelId(list[0].hotelId);
         }
       },
@@ -149,7 +336,15 @@ function MainApp() {
     const unsubInvites = onSnapshot(
       invitesQuery,
       (snap) => {
-        setPendingInvites(snap.docs.map((d) => d.data() as EmployeeInvite));
+        const validPending = snap.docs
+          .map((d) => d.data() as EmployeeInvite)
+          .filter((inv) => !isInviteExpired(inv));
+        validPending.sort((a, b) => {
+          if (inviteLinkParam && a.id === inviteLinkParam.inviteId) return -1;
+          if (inviteLinkParam && b.id === inviteLinkParam.inviteId) return 1;
+          return (toDate(b.createdAt)?.getTime() ?? 0) - (toDate(a.createdAt)?.getTime() ?? 0);
+        });
+        setPendingInvites(validPending);
       },
       () => {
         // Gracefully ignore if index/no invites yet
@@ -158,15 +353,64 @@ function MainApp() {
     );
 
     return () => {
+      unsubPlatformSettings();
+      unsubPlatformOwner();
       unsubProfile();
       unsubMemberships();
       unsubInvites();
     };
-  }, [authReady, user, forceOnboarding, activeHotelId]);
+  }, [authReady, user, userRefreshTick, forceOnboarding, provisioningDemo, activeHotelId, inviteLinkParam]);
 
-  // Property-isolated real-time data listeners
+  // Evaluate deep-linked invite (?invite=...&hotel=...) when signed in
   useEffect(() => {
-    if (!authReady || !user || !activeHotelId || forceOnboarding) {
+    if (!authReady || !user || user.isAnonymous || !user.emailVerified || !inviteLinkParam) {
+      setInviteLinkNotice(null);
+      return;
+    }
+
+    let canceled = false;
+    const { hotelId, inviteId } = inviteLinkParam;
+
+    void getDoc(doc(db, 'hotels', hotelId, 'invites', inviteId))
+      .then((snap) => {
+        if (canceled) return;
+        if (!snap.exists()) {
+          setInviteLinkNotice({ state: 'email_mismatch', hotelId, inviteId });
+          return;
+        }
+        const inv = snap.data() as EmployeeInvite;
+        if (inv.status === 'accepted') {
+          setInviteLinkNotice({ state: 'accepted', hotelId, inviteId, invite: inv });
+        } else if (inv.status === 'revoked') {
+          setInviteLinkNotice({ state: 'revoked', hotelId, inviteId, invite: inv });
+        } else if (isInviteExpired(inv)) {
+          setInviteLinkNotice({ state: 'expired', hotelId, inviteId, invite: inv });
+        } else {
+          setInviteLinkNotice({ state: 'ready', hotelId, inviteId, invite: inv });
+        }
+      })
+      .catch(() => {
+        if (canceled) return;
+        // Permission denied means user's signed-in email does not match the invite email (or not admin)
+        setInviteLinkNotice({ state: 'email_mismatch', hotelId, inviteId });
+      });
+
+    return () => {
+      canceled = true;
+    };
+  }, [authReady, user, inviteLinkParam]);
+
+  // Step 1: Listen to active hotel document and current user's employee record
+  useEffect(() => {
+    if (
+      !authReady ||
+      !user ||
+      user.isAnonymous ||
+      !user.emailVerified ||
+      !activeHotelId ||
+      forceOnboarding ||
+      provisioningDemo
+    ) {
       setHotel(null);
       setEmployee(null);
       return;
@@ -199,52 +443,79 @@ function MainApp() {
         handleFirestoreError(err, OperationType.GET, `hotels/${activeHotelId}/employees/${user.uid}`)
     );
 
+    return () => {
+      unsubHotel();
+      unsubSelfEmployee();
+    };
+  }, [authReady, user, userRefreshTick, activeHotelId, forceOnboarding, provisioningDemo]);
+
+  // Step 2: Mount property-isolated collection listeners only after active employee membership is verified
+  useEffect(() => {
+    if (
+      !authReady ||
+      !user ||
+      user.isAnonymous ||
+      !user.emailVerified ||
+      !hotel ||
+      !employee ||
+      employee.status !== 'active' ||
+      forceOnboarding ||
+      provisioningDemo
+    ) {
+      setEmployees([]);
+      setStorageLocations([]);
+      setPackages([]);
+      setLostFound([]);
+      setClaims([]);
+      setAuditLogs([]);
+      return;
+    }
+
+    const hotelId = hotel.id;
     const sortNewestFirst = <T extends { createdAt?: unknown }>(rows: T[]): T[] =>
       rows.sort((a, b) => (toDate(b.createdAt)?.getTime() ?? 0) - (toDate(a.createdAt)?.getTime() ?? 0));
 
     const unsubEmployees = onSnapshot(
-      query(collection(db, 'hotels', activeHotelId, 'employees'), where('hotelId', '==', activeHotelId)),
+      query(collection(db, 'hotels', hotelId, 'employees'), where('hotelId', '==', hotelId)),
       (snap) => setEmployees(snap.docs.map((d) => d.data() as EmployeeRecord)),
-      (err) => handleFirestoreError(err, OperationType.LIST, `hotels/${activeHotelId}/employees`)
+      (err) => handleFirestoreError(err, OperationType.LIST, `hotels/${hotelId}/employees`)
     );
 
     const unsubLocations = onSnapshot(
       query(
-        collection(db, 'hotels', activeHotelId, 'storage_locations'),
-        where('hotelId', '==', activeHotelId)
+        collection(db, 'hotels', hotelId, 'storage_locations'),
+        where('hotelId', '==', hotelId)
       ),
       (snap) => setStorageLocations(snap.docs.map((d) => d.data() as StorageLocation)),
       (err) =>
-        handleFirestoreError(err, OperationType.LIST, `hotels/${activeHotelId}/storage_locations`)
+        handleFirestoreError(err, OperationType.LIST, `hotels/${hotelId}/storage_locations`)
     );
 
     const unsubPackages = onSnapshot(
-      query(collection(db, 'hotels', activeHotelId, 'packages'), where('hotelId', '==', activeHotelId)),
+      query(collection(db, 'hotels', hotelId, 'packages'), where('hotelId', '==', hotelId)),
       (snap) => setPackages(sortNewestFirst(snap.docs.map((d) => d.data() as PackageRecord))),
-      (err) => handleFirestoreError(err, OperationType.LIST, `hotels/${activeHotelId}/packages`)
+      (err) => handleFirestoreError(err, OperationType.LIST, `hotels/${hotelId}/packages`)
     );
 
     const unsubLostFound = onSnapshot(
-      query(collection(db, 'hotels', activeHotelId, 'lost_found'), where('hotelId', '==', activeHotelId)),
+      query(collection(db, 'hotels', hotelId, 'lost_found'), where('hotelId', '==', hotelId)),
       (snap) => setLostFound(sortNewestFirst(snap.docs.map((d) => d.data() as LostFoundItem))),
-      (err) => handleFirestoreError(err, OperationType.LIST, `hotels/${activeHotelId}/lost_found`)
+      (err) => handleFirestoreError(err, OperationType.LIST, `hotels/${hotelId}/lost_found`)
     );
 
     const unsubClaims = onSnapshot(
-      query(collection(db, 'hotels', activeHotelId, 'guest_claims'), where('hotelId', '==', activeHotelId)),
+      query(collection(db, 'hotels', hotelId, 'guest_claims'), where('hotelId', '==', hotelId)),
       (snap) => setClaims(sortNewestFirst(snap.docs.map((d) => d.data() as GuestClaimReport))),
-      (err) => handleFirestoreError(err, OperationType.LIST, `hotels/${activeHotelId}/guest_claims`)
+      (err) => handleFirestoreError(err, OperationType.LIST, `hotels/${hotelId}/guest_claims`)
     );
 
     const unsubAudit = onSnapshot(
-      query(collection(db, 'hotels', activeHotelId, 'audit_logs'), where('hotelId', '==', activeHotelId)),
+      query(collection(db, 'hotels', hotelId, 'audit_logs'), where('hotelId', '==', hotelId)),
       (snap) => setAuditLogs(sortNewestFirst(snap.docs.map((d) => d.data() as AuditLogEntry))),
-      (err) => handleFirestoreError(err, OperationType.LIST, `hotels/${activeHotelId}/audit_logs`)
+      (err) => handleFirestoreError(err, OperationType.LIST, `hotels/${hotelId}/audit_logs`)
     );
 
     return () => {
-      unsubHotel();
-      unsubSelfEmployee();
       unsubEmployees();
       unsubLocations();
       unsubPackages();
@@ -252,7 +523,7 @@ function MainApp() {
       unsubClaims();
       unsubAudit();
     };
-  }, [authReady, user, activeHotelId, forceOnboarding]);
+  }, [authReady, user, hotel, employee, forceOnboarding, provisioningDemo]);
 
   // Invites list listener only when user is Hotel Admin
   useEffect(() => {
@@ -262,14 +533,30 @@ function MainApp() {
     }
     const unsub = onSnapshot(
       query(collection(db, 'hotels', hotel.id, 'invites'), where('hotelId', '==', hotel.id)),
-      (snap) => setInvites(snap.docs.map((d) => d.data() as EmployeeInvite)),
+      (snap) => {
+        const rows = snap.docs.map((d) => d.data() as EmployeeInvite);
+        rows.sort((a, b) => (toDate(b.createdAt)?.getTime() ?? 0) - (toDate(a.createdAt)?.getTime() ?? 0));
+        setInvites(rows);
+      },
       () => setInvites([])
     );
     return unsub;
   }, [hotel, employee]);
 
+  const handleClearAuthAction = () => {
+    clearAuthActionFromUrl();
+    setAuthActionState(null);
+  };
+
+  const handleDismissInviteNotice = () => {
+    clearInviteLinkFromUrl();
+    setInviteLinkParam(null);
+    setInviteLinkNotice(null);
+  };
+
   const handleSelectHotel = async (hotelId: string) => {
     if (!user) return;
+    handleDismissInviteNotice();
     setForceOnboarding(false);
     setActiveHotelId(hotelId);
     await updateActiveHotelPointer(user.uid, hotelId);
@@ -283,6 +570,23 @@ function MainApp() {
     void handleSelectHotel(val);
   };
 
+  const isPlatformOwner = Boolean(
+    user &&
+      !user.isAnonymous &&
+      user.emailVerified &&
+      (isPlatformOwnerEmail(user.email) ||
+        (platformOwnerDoc?.role === 'platform_owner' && platformOwnerDoc?.status === 'active'))
+  );
+
+  const canOnboardLiveProperty = isUserAuthorizedForLiveOnboarding({
+    email: user?.email,
+    isPlatformOwner,
+    platformOnboarding,
+    hasExistingLiveAdminMembership: memberships.some(
+      (m) => !m.isDemo && m.role === 'hotel_admin' && m.status === 'active'
+    ),
+  });
+
   if (!authReady) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center text-sm text-slate-600">
@@ -291,13 +595,36 @@ function MainApp() {
     );
   }
 
-  if (!user || !activeHotelId || forceOnboarding || !hotel || !employee) {
+  if (
+    authActionState ||
+    !user ||
+    user.isAnonymous ||
+    !user.emailVerified ||
+    !activeHotelId ||
+    forceOnboarding ||
+    provisioningDemo ||
+    !hotel ||
+    !employee ||
+    inviteLinkParam
+  ) {
     return (
       <AuthGate
         user={user}
         pendingInvites={pendingInvites}
         memberships={memberships}
+        hasInviteLink={Boolean(inviteLinkParam)}
+        inviteLinkNotice={inviteLinkNotice}
+        initialAuthMode={authActionState?.mode ?? 'signin'}
+        oobCode={authActionState?.oobCode ?? null}
+        publicAppUrl={publicAppUrl}
+        isPlatformOwner={isPlatformOwner}
+        canOnboardLiveProperty={canOnboardLiveProperty}
+        authNotice={authNotice}
+        onClearAuthAction={handleClearAuthAction}
+        onRefreshUserVerification={refreshUserVerification}
+        onDismissInviteNotice={handleDismissInviteNotice}
         onSelectHotel={handleSelectHotel}
+        onDemoProvisioningChange={setProvisioningDemo}
       />
     );
   }
@@ -343,7 +670,10 @@ function MainApp() {
       activeTab={activeTab}
       onNavigate={(t) => handleNavigate(t)}
       onSwitchHotel={handleSwitchHotel}
-      onSignOut={() => void signOut(auth)}
+      onSignOut={() => {
+        clearCachedGmailAccessToken();
+        void signOut(auth);
+      }}
       simulateOutage={simulateOutage}
       onToggleOutage={setSimulateOutage}
     >
@@ -418,15 +748,25 @@ function MainApp() {
 
       {activeTab === 'settings' && (
         <SettingsView
+          user={user}
           hotel={hotel}
           employee={employee}
           effectiveRole={effectiveRole}
+          isPlatformOwner={isPlatformOwner}
+          platformOnboarding={platformOnboarding}
           employees={employees}
           invites={invites}
           storageLocations={storageLocations}
+          publicAppUrl={publicAppUrl}
+          gmailOAuthConfigured={gmailOAuthConfigured}
           simulateOutage={simulateOutage}
           onToggleOutage={setSimulateOutage}
-          onSignOut={() => void signOut(auth)}
+          onDemoProvisioningChange={setProvisioningDemo}
+          onAuthRefresh={refreshUserVerification}
+          onSignOut={() => {
+            clearCachedGmailAccessToken();
+            void signOut(auth);
+          }}
         />
       )}
     </AppShell>

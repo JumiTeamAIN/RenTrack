@@ -1,22 +1,36 @@
 import React from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { getFriendlyErrorMessage, reportClientDiagnostic } from '../lib/firebase';
 
 interface State {
   hasError: boolean;
-  message: string;
+  friendlyMessage: string;
 }
 
 export class ErrorBoundary extends React.Component<{ children: React.ReactNode }, State> {
   constructor(props: { children: React.ReactNode }) {
     super(props);
-    this.state = { hasError: false, message: '' };
+    this.state = { hasError: false, friendlyMessage: '' };
   }
 
   static getDerivedStateFromError(error: Error): State {
     return {
       hasError: true,
-      message: error.message || 'An unexpected application error occurred.',
+      friendlyMessage: getFriendlyErrorMessage(
+        error,
+        'RenTrack encountered an unexpected issue loading this workspace. Please reload the page or sign back in.'
+      ),
     };
+  }
+
+  componentDidCatch(error: Error, info: React.ErrorInfo): void {
+    console.error('RenTrack UI Error:', error.message, info.componentStack);
+    reportClientDiagnostic({
+      operationType: 'render',
+      path: typeof window !== 'undefined' ? window.location.pathname : null,
+      errorMessage: error.message,
+      context: info.componentStack?.slice(0, 300),
+    });
   }
 
   render() {
@@ -29,11 +43,8 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
               <h2 className="text-lg font-semibold text-slate-900">Unable to load workspace</h2>
             </div>
             <p className="text-sm text-slate-600 leading-relaxed">
-              RenTrack encountered a permission or data loading error. You can reload the page or sign back in.
+              {this.state.friendlyMessage}
             </p>
-            <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs font-mono text-slate-700 break-words max-h-40 overflow-y-auto">
-              {this.state.message}
-            </div>
             <button
               type="button"
               onClick={() => window.location.reload()}

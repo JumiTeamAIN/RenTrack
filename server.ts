@@ -7,21 +7,54 @@ import dotenv from 'dotenv';
 import { GoogleGenAI, ThinkingLevel, Type, type GenerateContentResponse } from '@google/genai';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
+import {
+  resolvePublishedAppUrl,
+  sendEmployeeInvitationEmail,
+} from './server/emailService.ts';
 
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Load Firebase projectId from provisioned config (no IAM required for verifyIdToken)
+// Load Firebase projectId and firestoreDatabaseId from provisioned config (no IAM required for verifyIdToken)
 const firebaseConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
+const gmailOAuthConfigPath = path.resolve(__dirname, 'gmail-oauth-config.json');
 let firebaseProjectId = '';
+let firestoreDatabaseId = '(default)';
+const allowedGmailOAuthClientIds: string[] = [];
+
 if (fs.existsSync(firebaseConfigPath)) {
   try {
-    const raw = JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf-8')) as { projectId?: string };
+    const raw = JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf-8')) as {
+      projectId?: string;
+      firestoreDatabaseId?: string;
+      oAuthClientId?: string;
+    };
     firebaseProjectId = raw.projectId ?? '';
+    firestoreDatabaseId = raw.firestoreDatabaseId || '(default)';
+    if (typeof raw.oAuthClientId === 'string' && raw.oAuthClientId.trim()) {
+      allowedGmailOAuthClientIds.push(raw.oAuthClientId.trim());
+    }
   } catch {
     firebaseProjectId = '';
+  }
+}
+
+if (fs.existsSync(gmailOAuthConfigPath)) {
+  try {
+    const rawOAuth = JSON.parse(fs.readFileSync(gmailOAuthConfigPath, 'utf-8')) as {
+      oAuthClientId?: string;
+    };
+    if (
+      typeof rawOAuth.oAuthClientId === 'string' &&
+      rawOAuth.oAuthClientId.trim() &&
+      !allowedGmailOAuthClientIds.includes(rawOAuth.oAuthClientId.trim())
+    ) {
+      allowedGmailOAuthClientIds.push(rawOAuth.oAuthClientId.trim());
+    }
+  } catch {
+    // Missing or invalid optional Gmail OAuth config must never prevent server startup
   }
 }
 
@@ -46,7 +79,9 @@ const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
 const MEDIA_ROOT_DIR = path.resolve(__dirname, '.data', 'media');
-fs.mkdirSync(MEDIA_ROOT_DIR, { recursive: true });
+const LOGS_ROOT_DIR = path.resolve(__dirname, '.data', 'logs');
+fs.mkdirSync(MEDIA_ROOT_DIR, { recursive: true, mode: 0o700 });
+fs.mkdirSync(LOGS_ROOT_DIR, { recursive: true, mode: 0o700 });
 
 // -----------------------------------------------------------------------------
 // Gemini Client (Server-Side Only)
@@ -137,10 +172,11 @@ async function callGeminiWithRetry<T>(
 }
 
 // -----------------------------------------------------------------------------
-// Auth Middleware
+// Auth Middleware & Authoritative Firestore REST Verification (No IAM Needed)
 // -----------------------------------------------------------------------------
 interface AuthenticatedRequest extends Request {
   authUser?: DecodedIdToken;
+  authToken?: string;
 }
 
 async function requireFirebaseAuth(
@@ -164,15 +200,65 @@ async function requireFirebaseAuth(
   }
   try {
     const decoded = await getAuth(adminApp).verifyIdToken(token);
-    if (!decoded.email_verified) {
-      res.status(403).json({ error: 'Verified email account is required.' });
+    if (
+      decoded.firebase?.sign_in_provider === 'anonymous' ||
+      typeof decoded.email !== 'string' ||
+      !decoded.email.trim() ||
+      !decoded.email_verified
+    ) {
+      res.status(403).json({ error: 'Verified non-anonymous email account is required.' });
       return;
     }
     req.authUser = decoded;
+    req.authToken = token;
     next();
   } catch {
     res.status(401).json({ error: 'Authentication verification failed.' });
   }
+}
+
+type FirestoreRestField = {
+  stringValue?: string;
+  booleanValue?: boolean;
+  integerValue?: string;
+  timestampValue?: string;
+};
+
+function decodeFirestoreRestDoc(
+  rawDoc: { fields?: Record<string, FirestoreRestField> }
+): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  const fields = rawDoc.fields ?? {};
+  for (const [k, v] of Object.entries(fields)) {
+    if (typeof v.stringValue === 'string') result[k] = v.stringValue;
+    else if (typeof v.booleanValue === 'boolean') result[k] = v.booleanValue;
+    else if (typeof v.integerValue === 'string') result[k] = Number(v.integerValue);
+    else if (typeof v.timestampValue === 'string') result[k] = v.timestampValue;
+  }
+  return result;
+}
+
+async function fetchFirestoreDocumentWithCallerToken(
+  pathSegments: string[],
+  idToken: string
+): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; status: number }> {
+  if (!firebaseProjectId || pathSegments.some((seg) => !VALID_ID_REGEX.test(seg))) {
+    return { ok: false, status: 400 };
+  }
+  const encodedPath = pathSegments.map((s) => encodeURIComponent(s)).join('/');
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseProjectId
+  )}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents/${encodedPath}`;
+  const res = await fetch(url, {
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
+  });
+  if (!res.ok) {
+    return { ok: false, status: res.status };
+  }
+  const json = (await res.json()) as { fields?: Record<string, FirestoreRestField> };
+  return { ok: true, data: decodeFirestoreRestDoc(json) };
 }
 
 function validateImagePayload(base64: unknown, mimeType: unknown, maxDecodedBytes: number): {
@@ -234,10 +320,221 @@ async function createApp() {
     res.json({
       status: 'ok',
       service: 'RenTrack by Team AIN',
+      primaryAuthMethod: 'email_password',
+      googleSignInOptional: true,
       aiConfigured,
+      gmailOAuthConfigured: allowedGmailOAuthClientIds.length > 0,
+      emailDeliveryMode: 'per_admin_oauth',
+      publicAppUrl: resolvePublishedAppUrl(),
       defaultModel: DEFAULT_AI_MODEL,
       supportedModels: Array.from(ALLOWED_MODELS),
     });
+  });
+
+  // Privileged Employee Invitation Email Delivery (Hotel Admin Own-Account Gmail OAuth)
+  app.post('/api/invitations/send', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    const uid = req.authUser?.uid ?? '';
+    const callerEmail = typeof req.authUser?.email === 'string' ? req.authUser.email.trim().toLowerCase() : '';
+    const callerDisplayName =
+      typeof req.authUser?.name === 'string' && req.authUser.name.trim()
+        ? req.authUser.name.trim()
+        : undefined;
+    const idToken = req.authToken ?? '';
+    if (!uid || !idToken || !callerEmail) {
+      res.status(401).json({
+        delivered: false,
+        status: 'auth_required',
+        error: 'Authentication verification failed.',
+      });
+      return;
+    }
+
+    const rawGmailToken = req.headers['x-gmail-access-token'];
+    const gmailAccessToken = typeof rawGmailToken === 'string' ? rawGmailToken.trim() : '';
+    if (!gmailAccessToken || gmailAccessToken.length > 4096) {
+      res.status(401).json({
+        delivered: false,
+        status: 'auth_required',
+        error: 'Gmail sending authorization from your Google account is required.',
+      });
+      return;
+    }
+
+    if (!checkRateLimit(`invite_admin:${uid}`, 20, 60_000)) {
+      res.status(429).json({
+        delivered: false,
+        status: 'failed',
+        error: 'Invitation email rate limit reached. Please wait a minute before retrying.',
+      });
+      return;
+    }
+
+    const { hotelId, inviteId } = (req.body ?? {}) as {
+      hotelId?: unknown;
+      inviteId?: unknown;
+    };
+
+    if (
+      typeof hotelId !== 'string' ||
+      !VALID_ID_REGEX.test(hotelId) ||
+      typeof inviteId !== 'string' ||
+      !VALID_ID_REGEX.test(inviteId)
+    ) {
+      res.status(400).json({
+        delivered: false,
+        status: 'failed',
+        error: 'Invalid hotel or invitation identifier.',
+      });
+      return;
+    }
+
+    if (!checkRateLimit(`invite_doc:${hotelId}:${inviteId}`, 5, 60_000)) {
+      res.status(429).json({
+        delivered: false,
+        status: 'failed',
+        error: 'Too many resend attempts for this invitation. Please wait a minute.',
+      });
+      return;
+    }
+
+    try {
+      // Server-side RBAC check: verify caller is an active hotel_admin of hotelId via Firestore REST
+      const empCheck = await fetchFirestoreDocumentWithCallerToken(
+        ['hotels', hotelId, 'employees', uid],
+        idToken
+      );
+      if (!empCheck.ok) {
+        res.status(empCheck.status === 404 ? 403 : empCheck.status).json({
+          delivered: false,
+          status: 'failed',
+          error: 'Only active Hotel Administrators can send property invitations.',
+        });
+        return;
+      }
+      if (empCheck.data.role !== 'hotel_admin' || empCheck.data.status !== 'active') {
+        res.status(403).json({
+          delivered: false,
+          status: 'failed',
+          error: 'Only active Hotel Administrators can send property invitations.',
+        });
+        return;
+      }
+
+      // Fetch authoritative hotel & invitation records from Firestore
+      const [hotelRes, inviteRes] = await Promise.all([
+        fetchFirestoreDocumentWithCallerToken(['hotels', hotelId], idToken),
+        fetchFirestoreDocumentWithCallerToken(['hotels', hotelId, 'invites', inviteId], idToken),
+      ]);
+
+      if (!hotelRes.ok || !inviteRes.ok) {
+        res.status(404).json({
+          delivered: false,
+          status: 'failed',
+          error: 'Hotel property or invitation record could not be verified.',
+        });
+        return;
+      }
+
+      const invite = inviteRes.data;
+      if (invite.hotelId !== hotelId || invite.id !== inviteId) {
+        res.status(403).json({
+          delivered: false,
+          status: 'failed',
+          error: 'Invitation does not belong to the requested hotel property.',
+        });
+        return;
+      }
+
+      if (invite.status !== 'pending') {
+        res.status(400).json({
+          delivered: false,
+          status: 'failed',
+          error: `Cannot send email for an invitation with status "${String(invite.status)}".`,
+        });
+        return;
+      }
+
+      if (typeof invite.expiresAt === 'string') {
+        const expMs = Date.parse(invite.expiresAt);
+        if (!Number.isNaN(expMs) && expMs <= Date.now()) {
+          res.status(400).json({
+            delivered: false,
+            status: 'failed',
+            error: 'This invitation has expired. Refresh its expiration before resending.',
+          });
+          return;
+        }
+      }
+
+      const targetEmail = typeof invite.email === 'string' ? invite.email.trim().toLowerCase() : '';
+      const roleVal =
+        invite.role === 'hotel_admin' || invite.role === 'manager' || invite.role === 'associate'
+          ? invite.role
+          : 'associate';
+      const department =
+        typeof invite.department === 'string' && invite.department.trim()
+          ? invite.department.trim()
+          : 'Front Desk';
+      const hotelName =
+        typeof hotelRes.data.name === 'string' && hotelRes.data.name.trim()
+          ? hotelRes.data.name.trim()
+          : typeof invite.hotelName === 'string'
+            ? invite.hotelName
+            : 'Hotel Property';
+      const inviterName =
+        typeof invite.invitedByName === 'string' && invite.invitedByName.trim()
+          ? invite.invitedByName.trim()
+          : typeof empCheck.data.displayName === 'string'
+            ? empCheck.data.displayName
+            : callerDisplayName;
+
+      const deliveryResult = await runWithDedupe(
+        `invite_send:${uid}:${hotelId}:${inviteId}`,
+        () =>
+          sendEmployeeInvitationEmail(
+            {
+              toEmail: targetEmail,
+              recipientDisplayName:
+                typeof invite.displayName === 'string' ? invite.displayName : undefined,
+              hotelId,
+              hotelName,
+              department,
+              role: roleVal,
+              inviterName,
+              inviteId,
+              expiresAtIso: typeof invite.expiresAt === 'string' ? invite.expiresAt : undefined,
+            },
+            {
+              gmailAccessToken,
+              expectedSenderEmail: callerEmail,
+              senderName: inviterName || callerDisplayName || callerEmail,
+              allowedOAuthClientIds: allowedGmailOAuthClientIds,
+            }
+          )
+      );
+
+      const { httpStatus, ...publicPayload } = deliveryResult;
+
+      if (!deliveryResult.delivered) {
+        const statusCode =
+          typeof httpStatus === 'number'
+            ? httpStatus
+            : deliveryResult.status === 'auth_required'
+              ? 401
+              : 502;
+        res.status(statusCode).json(publicPayload);
+        return;
+      }
+
+      res.json(publicPayload);
+    } catch {
+      res.status(502).json({
+        delivered: false,
+        status: 'failed',
+        error: 'Unable to send invitation email right now.',
+        attemptAt: new Date().toISOString(),
+      });
+    }
   });
 
   // Future RenLite / PMS Integration Boundary Contract
@@ -249,6 +546,41 @@ async function createApp() {
       privateMediaAccess: 'denied-by-default',
       supportedFutureWebhooks: ['package.received', 'package.collected', 'lost_found.matched'],
     });
+  });
+
+  // Restricted Diagnostic Log Sink (Write-Only, Authenticated, Never Exposed to UI)
+  app.post('/api/diagnostics/client-error', requireFirebaseAuth, (req: AuthenticatedRequest, res) => {
+    const uid = req.authUser?.uid ?? 'unknown';
+    if (!checkRateLimit(`diag:${uid}`, 30, 60_000)) {
+      res.status(204).end();
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      operationType?: unknown;
+      path?: unknown;
+      errorMessage?: unknown;
+      context?: unknown;
+    };
+
+    const entry = {
+      timestamp: new Date().toISOString(),
+      uid,
+      operationType: typeof body.operationType === 'string' ? body.operationType.slice(0, 32) : 'unknown',
+      path: typeof body.path === 'string' ? body.path.slice(0, 256) : null,
+      errorMessage: typeof body.errorMessage === 'string' ? body.errorMessage.slice(0, 600) : 'Unknown error',
+      context: typeof body.context === 'string' ? body.context.slice(0, 300) : undefined,
+    };
+
+    console.error('[RenTrack Restricted Diagnostic]', JSON.stringify(entry));
+    try {
+      const logFile = path.resolve(LOGS_ROOT_DIR, 'diagnostics.log');
+      fs.appendFileSync(logFile, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+    } catch {
+      // Never fail client workflow on log disk write error
+    }
+
+    res.status(204).end();
   });
 
   // ---------------------------------------------------------------------------

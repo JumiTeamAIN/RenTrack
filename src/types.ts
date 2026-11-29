@@ -1,4 +1,5 @@
 export type UserRole = 'hotel_admin' | 'manager' | 'associate';
+export type PlatformRole = 'platform_owner';
 
 export type RecipientType =
   | 'guest'
@@ -99,6 +100,28 @@ export interface UserMembership {
   joinedAt?: unknown;
 }
 
+export interface PlatformOnboardingSettings {
+  id: 'onboarding';
+  liveOnboardingEnabled: boolean;
+  requireAdminApprovalForNewHotels: boolean;
+  allowedAdminEmails: string[];
+  subscriptionBillingActive: boolean;
+  defaultTrialDays: number;
+  updatedByUid?: string;
+  updatedAt?: unknown;
+}
+
+export interface PlatformOwnerRecord {
+  uid: string;
+  email: string;
+  displayName: string;
+  role: PlatformRole;
+  status: 'active' | 'deactivated';
+  grantedByUid?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export interface HotelProperty {
   id: string;
   name: string;
@@ -137,6 +160,12 @@ export interface EmployeeRecord {
   updatedAt?: unknown;
 }
 
+export type InviteEmailDeliveryStatus =
+  | 'not_sent'
+  | 'sent'
+  | 'failed'
+  | 'not_configured';
+
 export interface EmployeeInvite {
   id: string;
   hotelId: string;
@@ -148,6 +177,16 @@ export interface EmployeeInvite {
   status: 'pending' | 'accepted' | 'revoked';
   invitedByUid: string;
   invitedByName?: string;
+  expiresAt?: unknown;
+  acceptedAt?: unknown;
+  revokedAt?: unknown;
+  emailDeliveryStatus?: InviteEmailDeliveryStatus;
+  emailAttemptCount?: number;
+  lastEmailAttemptAt?: unknown;
+  emailSentAt?: unknown;
+  emailMessageId?: string;
+  senderEmail?: string;
+  emailDeliveryError?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

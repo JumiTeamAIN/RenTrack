@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, ArrowRight, Package, Search, Sparkles } from 'lucide-react';
 import { searchLostFoundWithAI, type AISearchMatch } from '../lib/aiClient';
+import { getFriendlyErrorMessage } from '../lib/firebase';
 import type {
   GuestClaimReport,
   HotelProperty,
@@ -137,9 +138,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
     } catch (err) {
       setAiMatches([]);
       setAiFallbackNote(
-        err instanceof Error
-          ? err.message
-          : 'AI search unavailable. Showing standard keyword results below.'
+        getFriendlyErrorMessage(err, 'AI search unavailable. Showing standard keyword results below.')
       );
     } finally {
       setAiSearching(false);

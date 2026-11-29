@@ -25,7 +25,8 @@ service cloud.firestore {
     }
 
     function isSignedIn() {
-      return request.auth != null;
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider != 'anonymous';
     }
 
     function isEmailVerified() {
@@ -88,6 +89,30 @@ service cloud.firestore {
         && exists(hotelPath(hotelId))
         && get(hotelPath(hotelId)).data.isDemo == true
         && get(hotelPath(hotelId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isPlatformOwner() {
+      return isEmailVerified()
+        && (
+          request.auth.token.email.lower() == 'jumi@teamain.org'
+          || (
+            exists(/databases/$(database)/documents/platform_owners/$(request.auth.uid))
+            && get(/databases/$(database)/documents/platform_owners/$(request.auth.uid)).data.status == 'active'
+            && get(/databases/$(database)/documents/platform_owners/$(request.auth.uid)).data.role == 'platform_owner'
+          )
+        );
+    }
+
+    function isLiveOnboardingAuthorized() {
+      return isPlatformOwner()
+        || !exists(/databases/$(database)/documents/platform_settings/onboarding)
+        || (
+          get(/databases/$(database)/documents/platform_settings/onboarding).data.liveOnboardingEnabled == true
+          && (
+            get(/databases/$(database)/documents/platform_settings/onboarding).data.requireAdminApprovalForNewHotels == false
+            || request.auth.token.email.lower() in get(/databases/$(database)/documents/platform_settings/onboarding).data.allowedAdminEmails
+          )
+        );
     }
 
     // -------------------------------------------------------------------------
@@ -177,7 +202,12 @@ service cloud.firestore {
 
     function isValidInvite(data, hotelId, inviteId) {
       return data.keys().hasAll(['id', 'hotelId', 'hotelName', 'email', 'role', 'department', 'status', 'invitedByUid', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'hotelId', 'hotelName', 'email', 'displayName', 'role', 'department', 'status', 'invitedByUid', 'invitedByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'hotelId', 'hotelName', 'email', 'displayName', 'role', 'department', 'status',
+          'invitedByUid', 'invitedByName', 'expiresAt', 'acceptedAt', 'revokedAt',
+          'emailDeliveryStatus', 'emailAttemptCount', 'lastEmailAttemptAt', 'emailSentAt',
+          'emailMessageId', 'senderEmail', 'emailDeliveryError', 'createdAt', 'updatedAt'
+        ])
         && data.id == inviteId
         && isValidId(data.id)
         && data.hotelId == hotelId
@@ -190,6 +220,16 @@ service cloud.firestore {
         && data.status in ['pending', 'accepted', 'revoked']
         && isValidId(data.invitedByUid)
         && (!data.keys().hasAny(['invitedByName']) || isStringBounded(data.invitedByName, 0, 120))
+        && (!data.keys().hasAny(['expiresAt']) || data.expiresAt is timestamp)
+        && (!data.keys().hasAny(['acceptedAt']) || data.acceptedAt is timestamp)
+        && (!data.keys().hasAny(['revokedAt']) || data.revokedAt is timestamp)
+        && (!data.keys().hasAny(['emailDeliveryStatus']) || data.emailDeliveryStatus in ['not_sent', 'sent', 'failed', 'not_configured'])
+        && (!data.keys().hasAny(['emailAttemptCount']) || (data.emailAttemptCount is int && data.emailAttemptCount >= 0 && data.emailAttemptCount <= 1000))
+        && (!data.keys().hasAny(['lastEmailAttemptAt']) || data.lastEmailAttemptAt is timestamp)
+        && (!data.keys().hasAny(['emailSentAt']) || data.emailSentAt is timestamp)
+        && (!data.keys().hasAny(['emailMessageId']) || isStringBounded(data.emailMessageId, 0, 200))
+        && (!data.keys().hasAny(['senderEmail']) || data.senderEmail == '' || isValidEmail(data.senderEmail))
+        && (!data.keys().hasAny(['emailDeliveryError']) || isStringBounded(data.emailDeliveryError, 0, 400))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -392,6 +432,46 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidPlatformOnboarding(data, settingId) {
+      return settingId == 'onboarding'
+        && data.keys().hasAll([
+          'id', 'liveOnboardingEnabled', 'requireAdminApprovalForNewHotels',
+          'allowedAdminEmails', 'subscriptionBillingActive', 'defaultTrialDays',
+          'updatedByUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'liveOnboardingEnabled', 'requireAdminApprovalForNewHotels',
+          'allowedAdminEmails', 'subscriptionBillingActive', 'defaultTrialDays',
+          'updatedByUid', 'updatedAt'
+        ])
+        && data.id == 'onboarding'
+        && data.liveOnboardingEnabled is bool
+        && data.requireAdminApprovalForNewHotels is bool
+        && data.allowedAdminEmails is list
+        && data.allowedAdminEmails.size() <= 50
+        && (data.allowedAdminEmails.size() == 0 || data.allowedAdminEmails[0] is string)
+        && data.subscriptionBillingActive is bool
+        && data.defaultTrialDays is int
+        && data.defaultTrialDays >= 1
+        && data.defaultTrialDays <= 365
+        && isValidId(data.updatedByUid)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlatformOwner(data, ownerUid) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'status', 'grantedByUid', 'createdAt', 'updatedAt'])
+        && data.uid == ownerUid
+        && isValidId(data.uid)
+        && isValidEmail(data.email)
+        && isStringBounded(data.displayName, 1, 120)
+        && data.role == 'platform_owner'
+        && data.status in ['active', 'deactivated']
+        && (!data.keys().hasAny(['grantedByUid']) || isValidId(data.grantedByUid))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // User Profiles & Memberships (Strict Owner-Only PII)
     // -------------------------------------------------------------------------
@@ -462,9 +542,14 @@ service cloud.firestore {
         && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
+        && (
+          (incoming().isDemo == true && hotelId == ('demo_' + request.auth.uid))
+          || (incoming().isDemo == false && isLiveOnboardingAuthorized())
+        )
         && existsAfter(employeePath(hotelId, request.auth.uid));
 
-      allow update: if isValidId(hotelId)
+      allow update: if isEmailVerified()
+        && isValidId(hotelId)
         && isValidHotel(incoming(), hotelId)
         && incoming().id == existing().id
         && incoming().ownerUid == existing().ownerUid
@@ -473,6 +558,12 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isHotelAdmin(hotelId)
+          || (
+            isDemoOwner(hotelId)
+            && existsAfter(employeePath(hotelId, request.auth.uid))
+            && getAfter(employeePath(hotelId, request.auth.uid)).data.role == 'hotel_admin'
+            && getAfter(employeePath(hotelId, request.auth.uid)).data.status == 'active'
+          )
           || (
             isActiveEmployee(hotelId)
             && incoming().diff(existing()).affectedKeys().hasOnly(['aiUsageCount', 'aiUsageMonthKey', 'updatedAt'])
@@ -512,13 +603,14 @@ service cloud.firestore {
               && incoming().status == 'active'
               && getAfter(hotelPath(hotelId)).data.ownerUid == request.auth.uid
             )
-            // Case 2: Accepting a valid pending invite for the verified user email
+            // Case 2: Accepting a valid, non-expired pending invite for the verified user email
             || (
               employeeUid == request.auth.uid
               && incoming().keys().hasAny(['inviteId'])
               && exists(/databases/$(database)/documents/hotels/$(hotelId)/invites/$(incoming().inviteId))
               && get(/databases/$(database)/documents/hotels/$(hotelId)/invites/$(incoming().inviteId)).data.email == request.auth.token.email.lower()
               && get(/databases/$(database)/documents/hotels/$(hotelId)/invites/$(incoming().inviteId)).data.status == 'pending'
+              && (!get(/databases/$(database)/documents/hotels/$(hotelId)/invites/$(incoming().inviteId)).data.keys().hasAny(['expiresAt']) || get(/databases/$(database)/documents/hotels/$(hotelId)/invites/$(incoming().inviteId)).data.expiresAt > request.time)
               && incoming().role == get(/databases/$(database)/documents/hotels/$(hotelId)/invites/$(incoming().inviteId)).data.role
               && incoming().department == get(/databases/$(database)/documents/hotels/$(hotelId)/invites/$(incoming().inviteId)).data.department
               && incoming().status == 'active'
@@ -527,7 +619,8 @@ service cloud.firestore {
             || isHotelAdmin(hotelId)
           );
 
-        allow update: if isValidId(hotelId)
+        allow update: if isEmailVerified()
+          && isValidId(hotelId)
           && isValidId(employeeUid)
           && isValidEmployee(incoming(), hotelId, employeeUid)
           && incoming().uid == existing().uid
@@ -537,6 +630,13 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             (isHotelAdmin(hotelId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'department', 'status', 'updatedAt']))
+            || (
+              isDemoOwner(hotelId)
+              && employeeUid == request.auth.uid
+              && incoming().role == 'hotel_admin'
+              && incoming().status == 'active'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'department', 'status', 'updatedAt'])
+            )
             || (
               isActiveEmployee(hotelId)
               && employeeUid == request.auth.uid
@@ -565,6 +665,11 @@ service cloud.firestore {
           && isValidInvite(incoming(), hotelId, inviteId)
           && incoming().invitedByUid == request.auth.uid
           && incoming().status == 'pending'
+          && incoming().keys().hasAny(['expiresAt'])
+          && incoming().expiresAt > request.time
+          && (!incoming().keys().hasAny(['emailDeliveryStatus']) || incoming().emailDeliveryStatus == 'not_sent')
+          && (!incoming().keys().hasAny(['emailAttemptCount']) || incoming().emailAttemptCount == 0)
+          && !incoming().keys().hasAny(['acceptedAt', 'revokedAt', 'lastEmailAttemptAt', 'emailSentAt', 'emailMessageId'])
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
 
@@ -578,13 +683,33 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
-            (isHotelAdmin(hotelId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'role', 'department', 'updatedAt']))
+            (
+              isHotelAdmin(hotelId)
+              && existing().status != 'accepted'
+              && incoming().status in ['pending', 'revoked']
+              && (
+                !incoming().diff(existing()).affectedKeys().hasAny(['expiresAt'])
+                || (incoming().keys().hasAny(['expiresAt']) && incoming().expiresAt > request.time)
+              )
+              && (
+                incoming().status != 'revoked'
+                || (incoming().keys().hasAny(['revokedAt']) && incoming().revokedAt == request.time)
+              )
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'role', 'department', 'displayName', 'invitedByName',
+                'expiresAt', 'revokedAt', 'emailDeliveryStatus', 'emailAttemptCount',
+                'lastEmailAttemptAt', 'emailSentAt', 'emailMessageId', 'senderEmail',
+                'emailDeliveryError', 'updatedAt'
+              ])
+            )
             || (
               isEmailVerified()
               && existing().email == request.auth.token.email.lower()
               && existing().status == 'pending'
+              && (!existing().keys().hasAny(['expiresAt']) || existing().expiresAt > request.time)
               && incoming().status == 'accepted'
-              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+              && incoming().acceptedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedAt', 'updatedAt'])
             )
           );
 
@@ -786,6 +911,53 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isValidId(hotelId) && isValidId(logId) && isDemoOwner(hotelId);
       }
+    }
+
+    // -------------------------------------------------------------------------
+    // Platform Governance & Onboarding Authorization (Platform Owner Only Writes)
+    // -------------------------------------------------------------------------
+    match /platform_settings/{settingId} {
+      allow get: if isEmailVerified() && settingId == 'onboarding';
+      allow list: if false;
+      allow create: if isPlatformOwner()
+        && isValidPlatformOnboarding(incoming(), settingId)
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isPlatformOwner()
+        && isValidPlatformOnboarding(incoming(), settingId)
+        && incoming().id == existing().id
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'liveOnboardingEnabled', 'requireAdminApprovalForNewHotels',
+          'allowedAdminEmails', 'subscriptionBillingActive', 'defaultTrialDays',
+          'updatedByUid', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /platform_owners/{ownerUid} {
+      allow get: if isEmailVerified()
+        && isValidId(ownerUid)
+        && (request.auth.uid == ownerUid || isPlatformOwner());
+      allow list: if isEmailVerified()
+        && isPlatformOwner()
+        && resource.data.role == 'platform_owner';
+      allow create: if isPlatformOwner()
+        && isValidId(ownerUid)
+        && isValidPlatformOwner(incoming(), ownerUid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isPlatformOwner()
+        && isValidId(ownerUid)
+        && isValidPlatformOwner(incoming(), ownerUid)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().role == existing().role
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'status', 'grantedByUid', 'updatedAt']);
+      allow delete: if false;
     }
   }
 }
