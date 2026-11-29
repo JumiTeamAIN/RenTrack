@@ -4,6 +4,8 @@ on:
     paths:
       - 'src/**'
       - 'server.ts'
+      - 'server/**'
+      - 'found-item-ai.test.ts'
       - 'found-room-label.test.ts'
       - 'firestore.rules'
       - 'release.emulator.test.ts'
@@ -30,4 +32,5 @@ jobs:
       - run: npm run lint
       - run: npm run build
       - run: npx tsx found-room-label.test.ts
+      - run: npx tsx found-item-ai.test.ts
       - run: npx --yes firebase-tools emulators:exec --project demo-rentrack-release --config firebase.emulator.json --only firestore "npx tsx release.emulator.test.ts"
