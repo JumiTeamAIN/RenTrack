@@ -13,6 +13,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { AppShell } from './components/AppShell';
+import { DeploymentStatus } from './components/DeploymentStatus';
 import { AuthGate, type AuthScreenMode, type InviteLinkNotice } from './components/AuthGate';
 import { DashboardView } from './components/DashboardView';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -769,6 +770,7 @@ function MainApp() {
           }}
         />
       )}
+      <DeploymentStatus />
     </AppShell>
   );
 }
