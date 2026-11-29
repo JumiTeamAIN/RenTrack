@@ -118,6 +118,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
   const [condition, setCondition] = useState('Good');
   const [notes, setNotes] = useState('');
   const [submittingItem, setSubmittingItem] = useState(false);
+  const [saveStage, setSaveStage] = useState('');
   const [logError, setLogError] = useState<string | null>(null);
 
   // Guest Claim modal
@@ -284,6 +285,8 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
     }
 
     setSubmittingItem(true);
+    let stage = 'Uploading photos';
+    setSaveStage(stage);
     try {
       const mediaRefs: MediaRef[] = [];
       if (!samplePath) {
@@ -298,6 +301,8 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
         .map((k) => k.trim())
         .filter(Boolean);
 
+      stage = 'Saving inventory record';
+      setSaveStage(stage);
       await createLostFoundItem({
         hotel,
         actor: employee,
@@ -325,9 +330,10 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
       setLogOpen(false);
       resetLogForm();
     } catch (err) {
-      setLogError(getFriendlyErrorMessage(err, 'Unable to save found item record right now.'));
+      setLogError(`${stage} failed. ${getFriendlyErrorMessage(err, 'Unable to save found item record right now.')}`);
     } finally {
       setSubmittingItem(false);
+      setSaveStage('');
     }
   };
 
@@ -1035,6 +1041,8 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                 </div>
               </div>
 
+              {logError && <div role="alert" className="rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-sm font-medium text-red-800">{logError}</div>}
+              {submittingItem && <p role="status" className="text-sm text-teal-800">{saveStage}…</p>}
               <div className="pt-2 flex items-center justify-end gap-3 border-t border-slate-100">
                 <button
                   type="button"
@@ -1049,7 +1057,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                   className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#0A192F] text-white text-sm font-semibold hover:bg-slate-800 disabled:opacity-50 min-h-[44px]"
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>{submittingItem ? 'Saving...' : 'Save Found Item'}</span>
+                  <span>{submittingItem ? `${saveStage || 'Saving'}…` : 'Save Found Item'}</span>
                 </button>
               </div>
             </form>
