@@ -9,6 +9,8 @@ import { parseFoundRoomLabel, parseFoundBySuggestion, parseFoundDate, parseFound
 import { GoogleGenAI, ThinkingLevel, Type, type GenerateContentResponse } from '@google/genai';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
+import { getStorage } from 'firebase-admin/storage';
+import { isActiveMediaMember, isMediaImage, savePrivateMedia, loadPrivateMedia, hashMediaToken, mediaTokenMatches, MediaAccessDenied, type MediaBackend, type StoredMediaMeta } from './server/privateMedia.ts';
 import {
   resolvePublishedAppUrl,
   sendEmployeeInvitationEmail,
@@ -80,9 +82,9 @@ const DEFAULT_AI_MODEL = ALLOWED_MODELS.has(process.env.RENTRACK_AI_MODEL ?? '')
 const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
-const MEDIA_ROOT_DIR = path.resolve(__dirname, '.data', 'media');
+const MEDIA_ROOT_DIR = path.resolve(__dirname, '.data', 'media'); // Read-only legacy compatibility
+const MEDIA_BUCKET = (process.env.RENTRACK_MEDIA_BUCKET ?? '').trim();
 const LOGS_ROOT_DIR = path.resolve(__dirname, '.data', 'logs');
-fs.mkdirSync(MEDIA_ROOT_DIR, { recursive: true, mode: 0o700 });
 fs.mkdirSync(LOGS_ROOT_DIR, { recursive: true, mode: 0o700 });
 
 // -----------------------------------------------------------------------------
@@ -301,6 +303,61 @@ function safeResolveHotelMediaPath(hotelId: string, fileName: string): string | 
   return resolved;
 }
 
+// Explicit bucket only: never assume a shared project's default Firebase bucket.
+function cloudMediaBackend(): MediaBackend | null {
+  if (!adminApp || !MEDIA_BUCKET) return null;
+  const bucket = getStorage(adminApp).bucket(MEDIA_BUCKET);
+  return {
+    async put(key, bytes, meta) {
+      await bucket.file(key).save(bytes, {
+        resumable: false,
+        preconditionOpts: { ifGenerationMatch: 0 },
+        metadata: {
+          contentType: meta.mimeType, cacheControl: 'private, no-store',
+          metadata: { ...meta },
+        },
+      });
+    },
+    async metadata(key) {
+      try {
+        const [info] = await bucket.file(key).getMetadata();
+        return (info.metadata ?? {}) as unknown as StoredMediaMeta;
+      } catch (err) {
+        if (Number((err as { code?: unknown })?.code) === 404) return null;
+        throw err;
+      }
+    },
+    async read(key) {
+      const [bytes] = await bucket.file(key).download();
+      return bytes;
+    },
+  };
+}
+
+async function authorizeMediaMember(req: AuthenticatedRequest, res: Response, hotelId: string): Promise<boolean> {
+  const uid = req.authUser?.uid ?? '';
+  const token = req.authToken ?? '';
+  if (!uid || !token) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return false;
+  }
+  try {
+    const employee = await fetchFirestoreDocumentWithCallerToken(['hotels', hotelId, 'employees', uid], token);
+    if (!employee.ok && employee.status !== 403 && employee.status !== 404) {
+      res.status(503).json({ error: 'Unable to verify property membership right now.' });
+      return false;
+    }
+    if (!employee.ok || !isActiveMediaMember(employee.data, hotelId, uid)) {
+      res.status(403).json({ error: 'Active property membership is required.' });
+      return false;
+    }
+    return true;
+  } catch {
+    res.status(503).json({ error: 'Unable to verify property membership right now.' });
+    return false;
+  }
+}
+
 // -----------------------------------------------------------------------------
 // Express App Setup
 // -----------------------------------------------------------------------------
@@ -325,6 +382,7 @@ async function createApp() {
       primaryAuthMethod: 'email_password',
       googleSignInOptional: true,
       aiConfigured,
+      durableMediaConfigured: Boolean(adminApp && MEDIA_BUCKET),
       gmailOAuthConfigured: allowedGmailOAuthClientIds.length > 0,
       emailDeliveryMode: 'per_admin_oauth',
       publicAppUrl: resolvePublishedAppUrl(),
@@ -595,62 +653,45 @@ async function createApp() {
   // ---------------------------------------------------------------------------
   // Private Nonpublic Media Upload & Retrieval
   // ---------------------------------------------------------------------------
-  app.post('/api/media/upload', requireFirebaseAuth, (req: AuthenticatedRequest, res) => {
-    const uid = req.authUser?.uid ?? 'anon';
+  app.post('/api/media/upload', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    const uid = req.authUser?.uid ?? '';
     if (!checkRateLimit(`media_up:${uid}`, 60, 60_000)) {
       res.status(429).json({ error: 'Upload rate limit exceeded. Try again shortly.' });
       return;
     }
     const { hotelId, imageBase64, mimeType } = req.body as {
-      hotelId?: unknown;
-      imageBase64?: unknown;
-      mimeType?: unknown;
+      hotelId?: unknown; imageBase64?: unknown; mimeType?: unknown;
     };
     if (typeof hotelId !== 'string' || !VALID_ID_REGEX.test(hotelId)) {
       res.status(400).json({ error: 'Invalid hotel identifier.' });
       return;
     }
+    if (!(await authorizeMediaMember(req, res, hotelId))) return;
     const validated = validateImagePayload(imageBase64, mimeType, 2.5 * 1024 * 1024);
     if (!validated.ok) {
       res.status(400).json({ error: validated.error });
       return;
     }
-
-    const mediaId = crypto.randomUUID();
-    const ext =
-      validated.mimeType === 'image/png'
-        ? 'png'
-        : validated.mimeType === 'image/webp'
-          ? 'webp'
-          : 'jpg';
-    const filePath = safeResolveHotelMediaPath(hotelId, `${mediaId}.${ext}`);
-    const metaPath = safeResolveHotelMediaPath(hotelId, `${mediaId}.json`);
-    if (!filePath || !metaPath) {
-      res.status(400).json({ error: 'Invalid storage path.' });
+    if (!isMediaImage(validated.buffer, validated.mimeType)) {
+      res.status(400).json({ error: 'Image contents do not match the selected image format.' });
       return;
     }
-
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    const accessToken = crypto.randomBytes(24).toString('hex');
-    fs.writeFileSync(filePath, validated.buffer);
-    fs.writeFileSync(
-      metaPath,
-      JSON.stringify({
-        mediaId,
-        hotelId,
-        ext,
-        mimeType: validated.mimeType,
-        uploadedByUid: uid,
-        accessToken,
-        createdAt: new Date().toISOString(),
-      })
-    );
-
-    res.status(201).json({ mediaId, accessToken });
+    try {
+      const store = cloudMediaBackend();
+      if (!store) {
+        res.status(503).json({ error: 'Permanent photo storage is not configured. Ask your administrator to configure RenTrack media storage.' });
+        return;
+      }
+      const result = await savePrivateMedia(store, hotelId, uid, crypto.randomUUID(), validated.buffer, validated.mimeType);
+      res.status(201).json(result);
+    } catch (err) {
+      console.warn('[RenTrack media upload]', { code: Number((err as {code?: unknown})?.code) || 'storage_error' });
+      res.status(503).json({ error: 'Unable to save photo to permanent storage. Please retry or contact your administrator.' });
+    }
   });
 
-  app.get('/api/media/:hotelId/:mediaId', requireFirebaseAuth, (req: AuthenticatedRequest, res) => {
-    const uid = req.authUser?.uid ?? 'anon';
+  app.get('/api/media/:hotelId/:mediaId', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    const uid = req.authUser?.uid ?? '';
     if (!checkRateLimit(`media_get:${uid}`, 120, 60_000)) {
       res.status(429).json({ error: 'Media rate limit exceeded.' });
       return;
@@ -658,53 +699,61 @@ async function createApp() {
     const { hotelId, mediaId } = req.params;
     const tokenHeader = req.headers['x-media-token'];
     const token = typeof tokenHeader === 'string' ? tokenHeader : '';
-
-    if (
-      typeof hotelId !== 'string' ||
-      !VALID_ID_REGEX.test(hotelId) ||
-      typeof mediaId !== 'string' ||
-      !VALID_ID_REGEX.test(mediaId)
-    ) {
+    if (typeof hotelId !== 'string' || !VALID_ID_REGEX.test(hotelId)
+      || typeof mediaId !== 'string' || !VALID_ID_REGEX.test(mediaId)) {
       res.status(400).json({ error: 'Invalid media parameters.' });
       return;
     }
-
-    const metaPath = safeResolveHotelMediaPath(hotelId, `${mediaId}.json`);
-    if (!metaPath || !fs.existsSync(metaPath)) {
-      res.status(404).json({ error: 'Media record not found.' });
+    if (!(await authorizeMediaMember(req, res, hotelId))) return;
+    if (!/^[a-f0-9]{48}$/.test(token)) {
+      res.status(403).json({ error: 'Access denied to property media.' });
       return;
     }
-
     try {
+      const store = cloudMediaBackend();
+      const media = store ? await loadPrivateMedia(store, hotelId, mediaId, token) : null;
+      if (media) {
+        res.setHeader('Content-Type', media.mimeType);
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.send(media.bytes);
+        return;
+      }
+      // Legacy records retain their old identifiers and access tokens. Only read
+      // files still present locally; never silently fall back to ephemeral writes.
+      const metaPath = safeResolveHotelMediaPath(hotelId, `${mediaId}.json`);
+      if (!metaPath || !fs.existsSync(metaPath)) {
+        res.status(404).json({ error: 'Media record not found.' });
+        return;
+      }
       const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as {
-        hotelId: string;
-        ext: string;
-        mimeType: string;
-        accessToken: string;
+        hotelId: string; mediaId: string; ext: string; mimeType: string; accessToken: string;
       };
-      const expected = Buffer.from(meta.accessToken, 'utf-8');
-      const provided = Buffer.from(token, 'utf-8');
-      if (
-        meta.hotelId !== hotelId ||
-        expected.length === 0 ||
-        expected.length !== provided.length ||
-        !crypto.timingSafeEqual(expected, provided)
-      ) {
+      if (meta.hotelId !== hotelId || meta.mediaId !== mediaId || typeof meta.accessToken !== 'string'
+          || !mediaTokenMatches(hashMediaToken(meta.accessToken), token)) {
         res.status(403).json({ error: 'Access denied to property media.' });
         return;
       }
-
-      const filePath = safeResolveHotelMediaPath(hotelId, `${mediaId}.${meta.ext}`);
+      const ext = meta.mimeType === 'image/png' ? 'png' : meta.mimeType === 'image/webp' ? 'webp' : meta.mimeType === 'image/jpeg' ? 'jpg' : '';
+      const filePath = ext && ext === meta.ext ? safeResolveHotelMediaPath(hotelId, `${mediaId}.${ext}`) : null;
       if (!filePath || !fs.existsSync(filePath)) {
         res.status(404).json({ error: 'Media file missing.' });
         return;
       }
-
+      const bytes = fs.readFileSync(filePath);
+      if (!isMediaImage(bytes, meta.mimeType)) {
+        res.status(500).json({ error: 'Stored image is invalid.' });
+        return;
+      }
       res.setHeader('Content-Type', meta.mimeType);
       res.setHeader('Cache-Control', 'private, no-store');
-      res.sendFile(filePath);
-    } catch {
-      res.status(500).json({ error: 'Failed to retrieve media.' });
+      res.send(bytes);
+    } catch (err) {
+      if (err instanceof MediaAccessDenied) {
+        res.status(403).json({ error: 'Access denied to property media.' });
+        return;
+      }
+      console.warn('[RenTrack media retrieval]', { code: Number((err as {code?: unknown})?.code) || 'storage_error' });
+      res.status(503).json({ error: 'Unable to retrieve protected photo right now.' });
     }
   });
 
