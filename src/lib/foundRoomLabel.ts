@@ -24,3 +24,28 @@ export function normalizeFinderName(raw: unknown): string {
   const name = raw.trim();
   return !name || /^unknown$/i.test(name) ? UNKNOWN_FINDER : name.slice(0, 120);
 }
+
+export const UNKNOWN_LOCATION = 'Unknown';
+export function normalizeFoundLocation(raw: unknown): string {
+  if (typeof raw !== 'string') return UNKNOWN_LOCATION;
+  const value = raw.trim();
+  return !value || /^unknown$/i.test(value) ? UNKNOWN_LOCATION : value.slice(0, 160);
+}
+
+// Accept a real ISO calendar date, not a guessed or impossible date.
+export function parseFoundDate(raw: unknown): string {
+  if (typeof raw !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return '';
+  const date = new Date(raw + 'T12:00:00Z');
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === raw ? raw : '';
+}
+export function resolveFoundDate(raw: unknown, today: string): string {
+  const date = parseFoundDate(raw);
+  return date && date <= today ? date : today;
+}
+
+export function parseFoundLocationSuggestion(raw: unknown): string {
+  if (typeof raw !== 'string' || raw.length > 160) return '';
+  const value = raw.trim();
+  if (!value || /^(unknown|none|n\/a|not sure)$/i.test(value) || /[<>\r\n]/.test(value)) return '';
+  return value;
+}
