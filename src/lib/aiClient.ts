@@ -14,6 +14,7 @@ export interface PackageExtractionResult {
 }
 
 export interface FoundItemAnalysisResult {
+  dateFound?: string;
   tagExtractionAvailable?: boolean;
   foundByName?: string;
   roomNumber?: string;
