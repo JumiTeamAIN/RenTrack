@@ -352,6 +352,60 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // Intake validates only fields allowed at creation; release and disposition evidence
+    // must never be prepopulated. Keep the full validator for subsequent updates.
+    function isValidLostFoundIntake(data, hotelId, itemId) {
+      return data.keys().hasAll([
+          'id', 'hotelId', 'itemCode', 'category', 'itemType', 'description', 'keywords',
+          'isSensitive', 'foundByName', 'loggedByUid', 'loggedByName', 'loggedDepartment',
+          'dateFound', 'locationFound', 'storageLocationId', 'storageLocationName', 'status',
+          'mediaRefs', 'retentionDays', 'retentionDeadline', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'hotelId', 'itemCode', 'category', 'itemType', 'color', 'brand',
+          'distinguishingCharacteristics', 'description', 'keywords', 'isSensitive',
+          'foundByName', 'loggedByUid', 'loggedByName', 'loggedDepartment',
+          'dateFound', 'timeFound', 'locationFound', 'roomNumber', 'storageLocationId',
+          'storageLocationName', 'condition', 'additionalDetails', 'notes', 'specialHandling',
+          'status', 'mediaRefs', 'staticSamplePath', 'retentionDays', 'retentionDeadline',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id == itemId
+        && isValidId(data.id)
+        && data.hotelId == hotelId
+        && isValidId(data.hotelId)
+        && isStringBounded(data.itemCode, 1, 64)
+        && isStringBounded(data.category, 1, 80)
+        && isStringBounded(data.itemType, 1, 120)
+        && (!data.keys().hasAny(['color']) || isStringBounded(data.color, 0, 80))
+        && (!data.keys().hasAny(['brand']) || isStringBounded(data.brand, 0, 100))
+        && (!data.keys().hasAny(['distinguishingCharacteristics']) || isStringBounded(data.distinguishingCharacteristics, 0, 400))
+        && isStringBounded(data.description, 1, 1000)
+        && data.keywords is list && data.keywords.size() <= 20 && (data.keywords.size() == 0 || data.keywords[0] is string)
+        && data.isSensitive is bool
+        && isStringBounded(data.foundByName, 1, 120)
+        && isValidId(data.loggedByUid)
+        && isStringBounded(data.loggedByName, 1, 120)
+        && isStringBounded(data.loggedDepartment, 1, 80)
+        && isValidDateKey(data.dateFound)
+        && (!data.keys().hasAny(['timeFound']) || isStringBounded(data.timeFound, 0, 10))
+        && isStringBounded(data.locationFound, 1, 160)
+        && (!data.keys().hasAny(['roomNumber']) || isStringBounded(data.roomNumber, 0, 32))
+        && isValidId(data.storageLocationId)
+        && isStringBounded(data.storageLocationName, 1, 120)
+        && (!data.keys().hasAny(['condition']) || isStringBounded(data.condition, 0, 100))
+        && (!data.keys().hasAny(['additionalDetails']) || isStringBounded(data.additionalDetails, 0, 600))
+        && (!data.keys().hasAny(['notes']) || isStringBounded(data.notes, 0, 1000))
+        && (!data.keys().hasAny(['specialHandling']) || isStringBounded(data.specialHandling, 0, 300))
+        && data.status == 'Unclaimed'
+        && data.mediaRefs is list && data.mediaRefs.size() <= 5 && (data.mediaRefs.size() == 0 || data.mediaRefs[0] is map)
+        && (!data.keys().hasAny(['staticSamplePath']) || isStringBounded(data.staticSamplePath, 0, 200))
+        && data.retentionDays is int && data.retentionDays >= 1 && data.retentionDays <= 730
+        && isValidDateKey(data.retentionDeadline)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidLostFound(data, hotelId, itemId) {
       return data.keys().hasAll([
           'id', 'hotelId', 'itemCode', 'category', 'itemType', 'description', 'keywords',
@@ -857,10 +911,8 @@ service cloud.firestore {
         allow create: if isValidId(hotelId)
           && isValidId(itemId)
           && isActiveEmployee(hotelId)
-          && isValidLostFound(incoming(), hotelId, itemId)
+          && isValidLostFoundIntake(incoming(), hotelId, itemId)
           && incoming().loggedByUid == request.auth.uid
-          && incoming().status == 'Unclaimed'
-          && !incoming().keys().hasAny(['dispositionApprovedByUid', 'dispositionApprovedByName', 'dispositionApprovedAt'])
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
 
