@@ -93,6 +93,9 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
   const [photos, setPhotos] = useState<CompressedImage[]>([]);
   const [samplePath, setSamplePath] = useState('');
   const [analyzingAI, setAnalyzingAI] = useState(false);
+  const [aiFailed, setAiFailed] = useState(false);
+  const analysisInFlightRef = useRef(false);
+  const analysisGenerationRef = useRef(0);
   const [aiMessage, setAiMessage] = useState<string | null>(null);
 
   const [category, setCategory] = useState(hotel.itemCategories[0] ?? 'Other');
@@ -172,9 +175,12 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
   }, [activeLocations, storageLocationId]);
 
   const resetLogForm = () => {
+    analysisGenerationRef.current += 1;
+    analysisInFlightRef.current = false;
     setPhotos([]);
     setSamplePath('');
     setAnalyzingAI(false);
+    setAiFailed(false);
     setAiMessage(null);
     setCategory(hotel.itemCategories[0] ?? 'Other');
     setItemType('');
@@ -201,7 +207,71 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
     setLogError(null);
   };
 
+  const analyzePhotos = async (nextPhotos: CompressedImage[], isRetry = false) => {
+    if (analysisInFlightRef.current || !nextPhotos.length) return;
+    analysisInFlightRef.current = true;
+    const generation = ++analysisGenerationRef.current;
+    setAnalyzingAI(true);
+    setAiFailed(false);
+    setAiMessage(null);
+    try {
+      const result = await analyzeFoundItemWithAI({
+        hotel,
+        images: nextPhotos.map((p) => ({ base64: p.base64, mimeType: p.mimeType })),
+        simulateOutage,
+        idempotencyKey: `${hotel.id}_lf_${nextPhotos.map((p) => p.bytes).join('_')}`,
+      });
+
+      if (generation !== analysisGenerationRef.current) return;
+      if (!isRetry || !itemType.trim()) setCategory(result.category);
+      setItemType((current) => isRetry && current.trim() ? current : result.itemType);
+      setColor((current) => isRetry && current.trim() ? current : result.color);
+      setBrand((current) => isRetry && current.trim() ? current : result.visibleBrand);
+      setCharacteristics((current) => isRetry && current.trim() ? current : result.distinguishingCharacteristics);
+      setDescription((current) => isRetry && current.trim() ? current : result.summary);
+      setKeywordsText((current) => isRetry && current.trim() ? current : result.keywords.join(', '));
+      if (!finderEditedRef.current && result.tagExtractionAvailable !== false) {
+        const suggestion = result.foundByName?.trim();
+        setFoundByName(normalizeFinderName(suggestion));
+        setFinderSuggested(Boolean(suggestion));
+      }
+      const roomDetected = Boolean(result.roomNumber && result.locationFound);
+      if (!locationEditedRef.current && result.tagExtractionAvailable !== false) {
+        setRoomNumber(result.roomNumber || '');
+        setLocationFound(normalizeFoundLocation(result.locationFound));
+      }
+      if (!dateEditedRef.current && result.tagExtractionAvailable !== false) {
+        const today = todayDateKey();
+        const suggested = parseFoundDate(result.dateFound);
+        setDateFound(resolveFoundDate(suggested, today));
+        setDateSuggested(Boolean(suggested && suggested <= today));
+      }
+      if (result.isSensitiveDocumentOrValuable) {
+        setIsSensitive(true);
+        setSpecialHandling(
+          result.sensitiveReason ||
+            'Restricted sensitive item: store in Valuables Safe and verify government ID.'
+        );
+        const safeLoc = activeLocations.find((l) => l.isRestricted);
+        if (safeLoc) setStorageLocationId(safeLoc.id);
+      }
+      setAiMessage(result.tagExtractionAvailable === false ? `AI item description generated (${result.modelUsed}). Handwritten tag extraction is temporarily unavailable; verify and enter location, finder, and date details manually.` : `AI description generated (${result.modelUsed}). ${roomDetected ? 'Room tag detected; verify the room and location before saving. ' : ''}Edit any field before saving.`);
+    } catch (aiErr) {
+      if (generation !== analysisGenerationRef.current) return;
+      setAiFailed(true);
+      setAiMessage(
+        getFriendlyErrorMessage(aiErr, 'AI analysis unavailable. Describe the item manually.')
+      );
+    } finally {
+      if (generation === analysisGenerationRef.current) {
+        analysisInFlightRef.current = false;
+        setAnalyzingAI(false);
+      }
+    }
+  };
+
   const addAndAnalyzePhoto = async (source: File | Blob | string, demoPath = '') => {
+    if (analysisInFlightRef.current || submittingItem) return;
     setLogError(null);
     if (photos.length >= 3 && !demoPath) {
       setLogError('Maximum of 3 photos per found item.');
@@ -214,56 +284,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
       setPhotos(nextPhotos);
       if (demoPath) setSamplePath(demoPath);
 
-      setAnalyzingAI(true);
-      setAiMessage(null);
-      try {
-        const result = await analyzeFoundItemWithAI({
-          hotel,
-          images: nextPhotos.map((p) => ({ base64: p.base64, mimeType: p.mimeType })),
-          simulateOutage,
-          idempotencyKey: `${hotel.id}_lf_${nextPhotos.map((p) => p.bytes).join('_')}`,
-        });
-
-        setCategory(result.category);
-        setItemType(result.itemType);
-        setColor(result.color);
-        setBrand(result.visibleBrand);
-        setCharacteristics(result.distinguishingCharacteristics);
-        setDescription(result.summary);
-        setKeywordsText(result.keywords.join(', '));
-        if (!finderEditedRef.current && result.tagExtractionAvailable !== false) {
-          const suggestion = result.foundByName?.trim();
-          setFoundByName(normalizeFinderName(suggestion));
-          setFinderSuggested(Boolean(suggestion));
-        }
-        const roomDetected = Boolean(result.roomNumber && result.locationFound);
-        if (!locationEditedRef.current && result.tagExtractionAvailable !== false) {
-          setRoomNumber(result.roomNumber || '');
-          setLocationFound(normalizeFoundLocation(result.locationFound));
-        }
-        if (!dateEditedRef.current && result.tagExtractionAvailable !== false) {
-          const today = todayDateKey();
-          const suggested = parseFoundDate(result.dateFound);
-          setDateFound(resolveFoundDate(suggested, today));
-          setDateSuggested(Boolean(suggested && suggested <= today));
-        }
-        if (result.isSensitiveDocumentOrValuable) {
-          setIsSensitive(true);
-          setSpecialHandling(
-            result.sensitiveReason ||
-              'Restricted sensitive item: store in Valuables Safe and verify government ID.'
-          );
-          const safeLoc = activeLocations.find((l) => l.isRestricted);
-          if (safeLoc) setStorageLocationId(safeLoc.id);
-        }
-        setAiMessage(result.tagExtractionAvailable === false ? `AI item description generated (${result.modelUsed}). Handwritten tag extraction is temporarily unavailable; verify and enter location, finder, and date details manually.` : `AI description generated (${result.modelUsed}). ${roomDetected ? 'Room tag detected; verify the room and location before saving. ' : ''}Edit any field before saving.`);
-      } catch (aiErr) {
-        setAiMessage(
-          getFriendlyErrorMessage(aiErr, 'AI analysis unavailable. Describe the item manually.')
-        );
-      } finally {
-        setAnalyzingAI(false);
-      }
+      await analyzePhotos(nextPhotos);
     } catch (err) {
       setLogError(getFriendlyErrorMessage(err, 'Unable to load the selected photo.'));
     }
@@ -832,7 +853,10 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                   </div>
                 )}
 
-                {aiMessage && <div className="text-xs text-slate-700">{aiMessage}</div>}
+                {aiMessage && <div role={aiFailed ? 'alert' : 'status'} className="text-xs text-slate-700">{aiMessage}</div>}
+                {aiFailed && photos.length > 0 && !analyzingAI && (
+                  <button type="button" disabled={submittingItem} onClick={() => void analyzePhotos(photos, true)} className="px-4 py-2.5 min-h-[44px] rounded-lg border border-teal-300 text-teal-800 text-sm font-semibold hover:bg-teal-50">Retry AI analysis</button>
+                )}
               </div>
 
               {logError && (
