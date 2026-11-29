@@ -95,6 +95,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
   const [analyzingAI, setAnalyzingAI] = useState(false);
   const [aiFailed, setAiFailed] = useState(false);
   const analysisInFlightRef = useRef(false);
+  const analysisGenerationRef = useRef(0);
   const [aiMessage, setAiMessage] = useState<string | null>(null);
 
   const [category, setCategory] = useState(hotel.itemCategories[0] ?? 'Other');
@@ -174,6 +175,8 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
   }, [activeLocations, storageLocationId]);
 
   const resetLogForm = () => {
+    analysisGenerationRef.current += 1;
+    analysisInFlightRef.current = false;
     setPhotos([]);
     setSamplePath('');
     setAnalyzingAI(false);
@@ -207,6 +210,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
   const analyzePhotos = async (nextPhotos: CompressedImage[], isRetry = false) => {
     if (analysisInFlightRef.current || !nextPhotos.length) return;
     analysisInFlightRef.current = true;
+    const generation = ++analysisGenerationRef.current;
     setAnalyzingAI(true);
     setAiFailed(false);
     setAiMessage(null);
@@ -218,6 +222,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
         idempotencyKey: `${hotel.id}_lf_${nextPhotos.map((p) => p.bytes).join('_')}`,
       });
 
+      if (generation !== analysisGenerationRef.current) return;
       if (!isRetry || !itemType.trim()) setCategory(result.category);
       setItemType((current) => isRetry && current.trim() ? current : result.itemType);
       setColor((current) => isRetry && current.trim() ? current : result.color);
@@ -252,13 +257,16 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
       }
       setAiMessage(result.tagExtractionAvailable === false ? `AI item description generated (${result.modelUsed}). Handwritten tag extraction is temporarily unavailable; verify and enter location, finder, and date details manually.` : `AI description generated (${result.modelUsed}). ${roomDetected ? 'Room tag detected; verify the room and location before saving. ' : ''}Edit any field before saving.`);
     } catch (aiErr) {
+      if (generation !== analysisGenerationRef.current) return;
       setAiFailed(true);
       setAiMessage(
         getFriendlyErrorMessage(aiErr, 'AI analysis unavailable. Describe the item manually.')
       );
     } finally {
-      analysisInFlightRef.current = false;
-      setAnalyzingAI(false);
+      if (generation === analysisGenerationRef.current) {
+        analysisInFlightRef.current = false;
+        setAnalyzingAI(false);
+      }
     }
   };
 
@@ -274,7 +282,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
       const compressed = await compressImageSource(source, 1280, 0.78);
       const nextPhotos = demoPath ? [compressed] : [...photos, compressed].slice(0, 3);
       setPhotos(nextPhotos);
-      setSamplePath(demoPath);
+      if (demoPath) setSamplePath(demoPath);
 
       await analyzePhotos(nextPhotos);
     } catch (err) {
