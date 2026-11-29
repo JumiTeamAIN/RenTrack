@@ -140,7 +140,7 @@ function runScenario6To9InvitationsAndM365(): void {
     inviterName: 'Admin One',
     inviteId: 'inv_m365_01',
     expiresAtIso: '2026-12-10T12:00:00.000Z',
-    publicAppUrl: 'https://ais-pre-ritwrfpcuz7h3alahlsqct-38458688282.us-west2.run.app',
+    publicAppUrl: 'https://rentrack.example',
   });
   assert.ok(
     m365InviteEmail.message.textBody.includes('Create Account') &&
@@ -163,6 +163,7 @@ function runScenario6To9InvitationsAndM365(): void {
     role: 'associate',
     inviterName: 'Admin One',
     inviteId: 'inv_m365_01',
+    publicAppUrl: 'https://rentrack.example',
   });
   const composeBody = new URL(fallbackCompose).searchParams.get('body') ?? '';
   assert.ok(composeBody.includes('create an account'));
