@@ -20,6 +20,7 @@ import {
 import { clearCachedGmailAccessToken } from './gmailAuth';
 import { selectPublicAppUrl } from './publicAppUrl';
 import { validateReleaseSignature } from './releaseSignature';
+import { normalizeFinderName } from './foundRoomLabel';
 import {
   BLUEPRINT_LIMITS,
   DEFAULT_DEPARTMENTS,
@@ -638,7 +639,7 @@ export async function createLostFoundItem(params: {
     description: clampStr(params.description, BLUEPRINT_LIMITS.descriptionMax),
     keywords: params.keywords.map((k) => clampStr(k, 40)).filter(Boolean).slice(0, 20),
     isSensitive: params.isSensitive,
-    foundByName: clampStr(params.foundByName, BLUEPRINT_LIMITS.nameMax) || params.actor.displayName,
+    foundByName: normalizeFinderName(params.foundByName),
     loggedByUid: params.actor.uid,
     loggedByName: clampStr(params.actor.displayName, BLUEPRINT_LIMITS.nameMax),
     loggedDepartment: clampStr(params.actor.department, 80),

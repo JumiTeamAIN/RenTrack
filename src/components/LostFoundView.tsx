@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { analyzeFoundItemWithAI } from '../lib/aiClient';
+import { UNKNOWN_FINDER, normalizeFinderName } from '../lib/foundRoomLabel';
 import { DEMO_SAMPLE_ASSETS } from '../lib/demoData';
 import { addDaysDateKey, formatShortDateTime, getFriendlyErrorMessage, todayDateKey } from '../lib/firebase';
 import {
@@ -103,7 +104,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
   const [keywordsText, setKeywordsText] = useState('');
   const [isSensitive, setIsSensitive] = useState(false);
   const [specialHandling, setSpecialHandling] = useState('');
-  const [foundByName, setFoundByName] = useState(employee.displayName);
+  const [foundByName, setFoundByName] = useState(UNKNOWN_FINDER);
   const finderEditedRef = useRef(false);
   const [finderSuggested, setFinderSuggested] = useState(false);
   const [dateFound, setDateFound] = useState(todayDateKey());
@@ -181,7 +182,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
     setKeywordsText('');
     setIsSensitive(false);
     setSpecialHandling('');
-    setFoundByName(employee.displayName);
+    setFoundByName(UNKNOWN_FINDER);
     finderEditedRef.current = false;
     setFinderSuggested(false);
     setDateFound(todayDateKey());
@@ -227,7 +228,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
         setKeywordsText(result.keywords.join(', '));
         if (!finderEditedRef.current && result.tagExtractionAvailable !== false) {
           const suggestion = result.foundByName?.trim();
-          setFoundByName(suggestion || employee.displayName);
+          setFoundByName(normalizeFinderName(suggestion));
           setFinderSuggested(Boolean(suggestion));
         }
         const roomDetected = Boolean(result.roomNumber && result.locationFound);
@@ -298,7 +299,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
         description,
         keywords,
         isSensitive,
-        foundByName,
+        foundByName: normalizeFinderName(foundByName),
         dateFound,
         timeFound,
         locationFound,
@@ -965,13 +966,17 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                   </label>
                   <input
                     type="text"
-                    required
                     maxLength={120}
+                    placeholder="Employee name or Unknown"
                     value={foundByName}
                     onChange={(e) => { finderEditedRef.current = true; setFinderSuggested(false); setFoundByName(e.target.value); }}
                     className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
                   />
-                  <p className="mt-1 text-xs text-slate-600">{finderSuggested ? 'AI suggested this finder from the photographed tag. Verify or edit before saving.' : 'Enter the employee who physically found the item.'} Logged By is recorded separately from your signed-in account.</p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button type="button" aria-pressed={foundByName === UNKNOWN_FINDER} onClick={() => { finderEditedRef.current = true; setFinderSuggested(false); setFoundByName(UNKNOWN_FINDER); }} className="min-h-[44px] px-3 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-100">Unknown</button>
+                    <button type="button" onClick={() => { finderEditedRef.current = true; setFinderSuggested(false); setFoundByName(normalizeFinderName(employee.displayName)); }} className="min-h-[44px] px-3 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-100">I found it</button>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-600">{finderSuggested ? 'AI suggested this finder from the photographed tag. Verify or edit before saving.' : 'Enter the employee who physically found the item, or select Unknown if not known.'} Logged By is recorded separately from your signed-in account.</p>
                 </div>
 
                 <div>
