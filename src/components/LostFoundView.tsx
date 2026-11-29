@@ -22,6 +22,7 @@ import { DEMO_SAMPLE_ASSETS } from '../lib/demoData';
 import { addDaysDateKey, formatShortDateTime, getFriendlyErrorMessage, todayDateKey } from '../lib/firebase';
 import {
   approveItemDisposition,
+  attachLostFoundPhoto,
   createGuestClaimReport,
   createLostFoundItem,
   linkClaimToFoundItem,
@@ -159,6 +160,9 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
   const [selectedClaimIdToLink, setSelectedClaimIdToLink] = useState('');
   const [drawerBusy, setDrawerBusy] = useState(false);
   const [drawerError, setDrawerError] = useState<string | null>(null);
+  const [attachmentMessage, setAttachmentMessage] = useState('');
+  const attachmentBusyRef = useRef(false);
+  const pendingAttachmentRef = useRef<{hotelId:string; itemId:string; media:MediaRef} | null>(null);
 
   const activeLocations = useMemo(
     () => storageLocations.filter((l) => l.active),
@@ -401,6 +405,9 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
   }, [items, searchQuery, categoryFilter, statusFilter, soon]);
 
   const openDrawer = (item: LostFoundItem) => {
+    if (attachmentBusyRef.current) return;
+    setAttachmentMessage('');
+    pendingAttachmentRef.current = null;
     setSelectedItem(item);
     setDrawerTab('details');
     setTransferLocId(item.storageLocationId);
@@ -416,6 +423,39 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
     setDispReason('Retention period elapsed with no guest claim');
     setSelectedClaimIdToLink('');
     setDrawerError(null);
+  };
+
+  const attachPhoto = async (file?: File) => {
+    if (!selectedItem || drawerBusy || attachmentBusyRef.current) return;
+    const itemId = selectedItem.id;
+    if (selectedItem.hotelId !== hotel.id || isTerminalItem(selectedItem.status)
+      || (selectedItem.isSensitive && effectiveRole === 'associate') || (selectedItem.mediaRefs?.length ?? 0) >= 5) return;
+    attachmentBusyRef.current = true;
+    setDrawerBusy(true);
+    setDrawerError(null);
+    setAttachmentMessage('');
+    try {
+      let pending = pendingAttachmentRef.current;
+      if (file) {
+        setAttachmentMessage('Uploading photograph…');
+        const compressed = await compressImageSource(file, 1280, 0.78);
+        const media = await uploadPrivateMedia(hotel.id, compressed);
+        pending = {hotelId:hotel.id,itemId,media};
+        pendingAttachmentRef.current = pending;
+      }
+      if (!pending || pending.hotelId !== hotel.id || pending.itemId !== itemId) throw new Error('Select a photograph first.');
+      setAttachmentMessage('Attaching photograph to inventory…');
+      const refs = await attachLostFoundPhoto({hotelId:hotel.id,itemId,media:pending.media,actor:employee});
+      pendingAttachmentRef.current = null;
+      setSelectedItem(current => current?.id === itemId && current.hotelId === hotel.id ? {...current,mediaRefs:refs} : current);
+      setAttachmentMessage('Photograph attached successfully.');
+    } catch (error) {
+      setAttachmentMessage('');
+      setDrawerError(getFriendlyErrorMessage(error,'Unable to attach photo. Please retry.'));
+    } finally {
+      attachmentBusyRef.current = false;
+      setDrawerBusy(false);
+    }
   };
 
   const canApproveDisposition =
@@ -1272,6 +1312,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
               </div>
               <button
                 type="button"
+                disabled={drawerBusy}
                 onClick={() => setSelectedItem(null)}
                 className="p-2 rounded-lg text-slate-500 hover:bg-slate-100"
               >
@@ -1348,15 +1389,35 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
 
               {drawerTab === 'details' && (
                 <div className="space-y-4">
-                  <PrivateImage
-                    hotelId={hotel.id}
-                    mediaId={selectedItem.mediaRefs?.[0]?.mediaId}
-                    accessToken={selectedItem.mediaRefs?.[0]?.accessToken}
-                    staticSamplePath={selectedItem.staticSamplePath}
-                    restricted={!canViewSensitiveMedia}
-                    alt={selectedItem.itemType}
-                    className="w-full h-56 object-cover rounded-xl border border-slate-200"
-                  />
+                  <div className="space-y-3">
+                    {(selectedItem.mediaRefs?.length ? selectedItem.mediaRefs : [null]).map((photo, index) => (
+                      <PrivateImage key={photo?.mediaId ?? 'empty'} hotelId={hotel.id}
+                        mediaId={photo?.mediaId} accessToken={photo?.accessToken}
+                        staticSamplePath={photo ? undefined : selectedItem.staticSamplePath}
+                        restricted={!canViewSensitiveMedia} alt={selectedItem.itemType + ' photo ' + (index + 1)}
+                        className="w-full h-56 object-contain bg-slate-50 rounded-xl border border-slate-200"/>
+                    ))}
+                    {canViewSensitiveMedia && !isTerminalItem(selectedItem.status) && (
+                      <div className="rounded-xl border border-slate-200 p-3 space-y-2">
+                        <p className="font-semibold text-sm">Attach photograph</p>
+                        <p className="text-xs text-slate-600">{selectedItem.mediaRefs?.length ?? 0} / 5 photo references. New photos appear first; previous evidence remains intact. Attach only a photograph of this item.</p>
+                        {(selectedItem.mediaRefs?.length ?? 0) < 5 ? (
+                          <div className="flex flex-wrap gap-2">
+                            <label className="inline-flex items-center gap-2 px-3 py-2 min-h-[44px] border rounded-lg text-sm cursor-pointer">
+                              <Upload className="w-4 h-4"/> Upload photo
+                              <input type="file" accept="image/*" disabled={drawerBusy} className="sr-only" onChange={e => {const f=e.target.files?.[0]; e.target.value=''; if(f) void attachPhoto(f);}}/>
+                            </label>
+                            <label className="inline-flex items-center gap-2 px-3 py-2 min-h-[44px] border rounded-lg text-sm cursor-pointer">
+                              <Camera className="w-4 h-4"/> Take photo
+                              <input type="file" accept="image/*" capture="environment" disabled={drawerBusy} className="sr-only" onChange={e => {const f=e.target.files?.[0]; e.target.value=''; if(f) void attachPhoto(f);}}/>
+                            </label>
+                            {pendingAttachmentRef.current && !drawerBusy && <button type="button" onClick={()=>void attachPhoto()} className="min-h-[44px] px-3 border rounded-lg text-sm">Retry attaching uploaded photo</button>}
+                          </div>
+                        ) : <p className="text-xs text-amber-800">Photo reference limit reached. Existing evidence cannot be deleted here.</p>}
+                        {attachmentMessage && <p role="status" className="text-xs text-teal-800">{attachmentMessage}</p>}
+                      </div>
+                    )}
+                  </div>
 
                   {selectedItem.isSensitive && (
                     <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900 flex items-center gap-2">

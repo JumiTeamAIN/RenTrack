@@ -28,7 +28,11 @@ export const PrivateImage: React.FC<PrivateImageProps> = ({
     let active = true;
     let createdUrl: string | null = null;
 
-    if (staticSamplePath) {
+    setObjectUrl(null);
+    setError(false);
+    if (restricted) return;
+
+    if (staticSamplePath && !(mediaId && accessToken)) {
       setObjectUrl(staticSamplePath);
       setError(false);
       return;
@@ -59,7 +63,7 @@ export const PrivateImage: React.FC<PrivateImageProps> = ({
         URL.revokeObjectURL(createdUrl);
       }
     };
-  }, [hotelId, mediaId, accessToken, staticSamplePath]);
+  }, [hotelId, mediaId, accessToken, staticSamplePath, restricted]);
 
   if (restricted) {
     return (
@@ -75,7 +79,7 @@ export const PrivateImage: React.FC<PrivateImageProps> = ({
     return (
       <div className={`${className} bg-slate-100 border border-slate-200 flex flex-col items-center justify-center text-slate-400 p-4`}>
         <ImageOff className="w-6 h-6 mb-1" />
-        <span className="text-xs text-slate-500">No photo attached</span>
+        <span className="text-xs text-slate-500">{error ? 'Photograph unavailable' : mediaId && accessToken ? 'Loading photograph…' : 'No photo attached'}</span>
       </div>
     );
   }

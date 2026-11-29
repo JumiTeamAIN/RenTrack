@@ -426,6 +426,36 @@ service cloud.firestore {
         && get(location).data.name == data.storageLocationName;
     }
 
+    // New evidence is prepended for visibility; preserve prior references.
+    function validLostFoundPhotoAttachment(data, old, hotelId, itemId) {
+      let photo = data.mediaRefs[0];
+      let auditId = 'photo_' + photo.mediaId;
+      let audit = /databases/$(database)/documents/hotels/$(hotelId)/audit_logs/$(auditId);
+      return old.id == itemId && old.hotelId == hotelId
+        && isValidRole(employeeRole(hotelId))
+        && (!old.isSensitive || isManagerOrAdmin(hotelId))
+        && !(old.status in ['Claimed', 'Shipped', 'Donated', 'Disposed'])
+        && data.diff(old).affectedKeys().hasOnly(['mediaRefs', 'updatedAt'])
+        && data.updatedAt == request.time
+        && old.mediaRefs is list && data.mediaRefs is list
+        && data.mediaRefs.size() == old.mediaRefs.size() + 1
+        && data.mediaRefs.size() <= 5
+        && photo is map && photo.keys().hasAll(['mediaId','accessToken'])
+        && photo.keys().hasOnly(['mediaId','accessToken'])
+        && isValidId(photo.mediaId)
+        && photo.mediaId.size() <= 120
+        && photo.accessToken is string && photo.accessToken.matches('^[a-f0-9]{48}$')
+        && !(photo in old.mediaRefs)
+        && data.mediaRefs == [photo].concat(old.mediaRefs)
+        && !exists(audit)
+        && existsAfter(audit)
+        && getAfter(audit).data.entityType == 'lost_found'
+        && getAfter(audit).data.entityId == itemId
+        && getAfter(audit).data.action == 'photo_attached'
+        && getAfter(audit).data.actorUid == request.auth.uid
+        && getAfter(audit).data.createdAt == request.time;
+    }
+
     function isValidLostFound(data, hotelId, itemId) {
       return data.keys().hasAll([
           'id', 'hotelId', 'itemCode', 'category', 'itemType', 'description', 'keywords',
@@ -942,7 +972,9 @@ service cloud.firestore {
           && (((incoming().status in ['Claimed', 'Shipped']) && incoming().status != existing().status
               || incoming().diff(existing()).affectedKeys().hasAny(['releasedByUid', 'releasedByName', 'releasedToName', 'releaseVerificationMethod', 'releaseMethod', 'releaseSignatureData', 'releasedAt']))
             ? validLostFoundRelease(incoming(), existing(), hotelId, itemId)
-            : ((incoming().diff(existing()).affectedKeys().hasOnly(['storageLocationId', 'storageLocationName', 'status', 'notes', 'updatedAt'])
+            : (incoming().diff(existing()).affectedKeys().hasAny(['mediaRefs'])
+              ? validLostFoundPhotoAttachment(incoming(), existing(), hotelId, itemId)
+              : ((incoming().diff(existing()).affectedKeys().hasOnly(['storageLocationId', 'storageLocationName', 'status', 'notes', 'updatedAt'])
                 && incoming().status in ['Unclaimed', 'Potential Match', 'Claim Pending', 'Awaiting Shipment', 'Pending Disposal', 'Transferred'])
               ? validLostFoundTransfer(incoming(), existing(), hotelId, itemId)
               : (isValidLostFound(incoming(), hotelId, itemId)
@@ -982,7 +1014,7 @@ service cloud.firestore {
               )
             )
           )
-            )));
+            ))));
 
         allow delete: if isValidId(hotelId) && isValidId(itemId) && isDemoOwner(hotelId);
       }
