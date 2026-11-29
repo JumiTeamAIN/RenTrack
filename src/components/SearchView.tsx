@@ -83,6 +83,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
         item.brand,
         item.description,
         item.locationFound,
+        item.roomNumber,
         item.storageLocationName,
         ...item.keywords,
       ]
