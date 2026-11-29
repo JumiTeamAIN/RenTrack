@@ -62,7 +62,7 @@ export const SignaturePad: React.FC<SignaturePadProps> = ({ onChange, required }
   };
 
   const handlePointerUp = () => {
-    if (!drawing) return;
+    if (!drawingRef.current) return;
     drawingRef.current = false;
     const canvas = canvasRef.current;
     if (canvas && hasStrokeRef.current) {
