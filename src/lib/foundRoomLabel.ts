@@ -1,0 +1,9 @@
+// Only accept an explicitly labelled room, never a bare number or item serial.
+export function parseFoundRoomLabel(raw: unknown): { roomNumber: string; locationFound: string } {
+  const empty = { roomNumber: '', locationFound: '' };
+  if (typeof raw !== 'string' || raw.length > 80) return empty;
+  const match = /^(?:guest\s+room|room|rm\.?)\s*(?:no\.?\s*|#\s*)?([A-Z]?\d{1,8}[A-Z]?(?:-\d{1,4}[A-Z]?)?)$/i.exec(raw.trim());
+  if (!match) return empty;
+  const roomNumber = match[1].toUpperCase();
+  return { roomNumber, locationFound: `Guest Room ${roomNumber}` };
+}
