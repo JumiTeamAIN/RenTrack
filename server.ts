@@ -10,6 +10,7 @@ import { GoogleGenAI, ThinkingLevel, Type, type GenerateContentResponse } from '
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { getStorage } from 'firebase-admin/storage';
+import { RELEASE_ID, readBuildId } from './src/lib/releaseInfo.ts';
 import { isActiveMediaMember, isMediaImage, savePrivateMedia, loadPrivateMedia, hashMediaToken, mediaTokenMatches, MediaAccessDenied, type MediaBackend, type StoredMediaMeta } from './server/privateMedia.ts';
 import {
   resolvePublishedAppUrl,
@@ -374,9 +375,21 @@ async function createApp() {
   });
 
   // Public health endpoint (non-sensitive status only)
+  function servedFrontendBuildId(): string | null {
+    if (process.env.NODE_ENV !== 'production') return null;
+    try {
+      const manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'dist', 'release-build.json'), 'utf8'));
+      return manifest.releaseId === RELEASE_ID ? readBuildId(manifest.buildId) : null;
+    } catch { return null; }
+  }
   app.get('/api/health', (_req, res) => {
     const aiConfigured = Boolean(getGeminiClient());
+    res.setHeader('Cache-Control', 'no-store');
+    const revision = process.env.K_REVISION ?? '';
     res.json({
+      releaseId: RELEASE_ID,
+      frontendBuildId: servedFrontendBuildId(),
+      runtimeRevision: /^[a-zA-Z0-9_-]{1,128}$/.test(revision) ? revision : null,
       status: 'ok',
       service: 'RenTrack by Team AIN',
       primaryAuthMethod: 'email_password',
@@ -1366,8 +1379,11 @@ async function createApp() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(express.static(distDir, {setHeaders(res, filePath) {
+      if (filePath.endsWith('index.html') || filePath.endsWith('release-build.json') || filePath.endsWith('sw.js')) res.setHeader('Cache-Control', 'no-cache');
+    }}));
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.resolve(distDir, 'index.html'));
     });
   }

@@ -4,10 +4,21 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
+import { sourceBuildId } from './server/buildFingerprint';
+import { RELEASE_ID } from './src/lib/releaseInfo';
 
-export default defineConfig(() => {
+export default defineConfig(({ command }) => {
+  const buildId = command === 'build' ? sourceBuildId(__dirname) : '';
   return {
+    define: { __RENTRACK_BUILD_ID__: JSON.stringify(buildId) },
     plugins: [
+      {
+        name: 'rentrack-build-manifest',
+        apply: 'build',
+        generateBundle() {
+          this.emitFile({type: 'asset', fileName: 'release-build.json', source: JSON.stringify({releaseId: RELEASE_ID, buildId})});
+        },
+      },
       react(),
       tailwindcss(),
       VitePWA({

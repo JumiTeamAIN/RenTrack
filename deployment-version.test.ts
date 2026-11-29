@@ -1,0 +1,22 @@
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import path from 'node:path';
+import { RELEASE_ID, readBuildId, compareDeployment } from './src/lib/releaseInfo';
+import { sourceBuildId } from './server/buildFingerprint';
+
+const build = '0123456789abcdef';
+assert.equal(compareDeployment(null, RELEASE_ID, build), 'unreachable');
+assert.equal(compareDeployment({durableMediaConfigured: true}, RELEASE_ID, build), 'legacy');
+assert.equal(compareDeployment({releaseId: 'old', frontendBuildId: build}, RELEASE_ID, build), 'mismatch');
+assert.equal(compareDeployment({releaseId: RELEASE_ID, frontendBuildId: '1111111111111111'}, RELEASE_ID, build), 'mismatch');
+assert.equal(compareDeployment({releaseId: RELEASE_ID}, RELEASE_ID, build), 'release-only');
+assert.equal(compareDeployment({releaseId: RELEASE_ID, frontendBuildId: build}, RELEASE_ID, null), 'release-only');
+assert.equal(compareDeployment({releaseId: RELEASE_ID, frontendBuildId: build}, RELEASE_ID, build), 'matched');
+for (const invalid of [null, undefined, '', 'unknown', '0123456789ABCDE!', 123]) assert.equal(readBuildId(invalid), null);
+const manifest = JSON.parse(readFileSync('dist/release-build.json', 'utf8'));
+assert.equal(manifest.releaseId, RELEASE_ID);
+assert.equal(manifest.buildId, sourceBuildId(process.cwd()));
+assert.ok(readBuildId(manifest.buildId));
+const bundles = readdirSync('dist/assets').filter(f => f.endsWith('.js'));
+assert.ok(bundles.some(f => readFileSync(path.join('dist/assets', f), 'utf8').includes(manifest.buildId)), 'Frontend bundle must contain build ID');
+console.log('PASS deployment comparison and production build manifest');
