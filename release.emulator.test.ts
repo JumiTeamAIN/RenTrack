@@ -20,7 +20,7 @@ assert.throws(() => validateReleaseSignature('data:image/png;base64,abc'), /inva
 assert.equal(validateReleaseSignature(undefined), undefined);
 
 async function scenario(role: 'associate' | 'manager' | 'hotel_admin', options: {
-  allowed: boolean; label: string; employeeStatus?: string; emailVerified?: boolean; crossProperty?: boolean; signature?: boolean;
+  allowed: boolean; label: string; employeeStatus?: string; emailVerified?: boolean; crossProperty?: boolean; signature?: boolean; signatureRequired?: boolean; extraField?: boolean; wrongActor?: boolean; auditRoleMismatch?: boolean;
 }) {
   const hotelId = 'hotel_' + options.label;
   const memberHotel = options.crossProperty ? 'other_' + options.label : hotelId;
@@ -34,7 +34,7 @@ async function scenario(role: 'associate' | 'manager' | 'hotel_admin', options: 
     uid, hotelId: memberHotel, email, displayName: 'Test Employee', department: 'Front Desk',
     role, status: options.employeeStatus ?? 'active', createdAt: now, updatedAt: now,
   });
-  await adminDb.doc(base).set({ id: hotelId, signatureRequiredForRelease: true });
+  await adminDb.doc(base).set({ id: hotelId, signatureRequiredForRelease: options.signatureRequired !== false });
   await adminDb.doc(base + '/packages/' + recordId).set({
     id: recordId, hotelId, packageCode: 'PKG-TEST', recipientName: 'Test Guest', recipientType: 'guest',
     carrier: 'Amazon', trackingNumber: 'TBA123', trackingNormalized: 'TBA123',
@@ -54,14 +54,15 @@ async function scenario(role: 'associate' | 'manager' | 'hotel_admin', options: 
     const packageRef = doc(db, base + '/packages/' + recordId);
     const batch = writeBatch(db);
     batch.update(packageRef, {
-      status: 'Collected', releasedByUid: uid, releasedByName: 'Test Employee',
+      status: 'Collected', releasedByUid: options.wrongActor ? 'someone_else' : uid, releasedByName: 'Test Employee',
+      ...(options.extraField ? { recipientName: 'Changed Guest' } : {}),
       releasedToName: 'Test Guest', releaseVerification: 'Photo ID Verified',
       ...(options.signature === false ? {} : { releaseSignatureData: signature }),
       releasedAt: serverTimestamp(), updatedAt: serverTimestamp(),
     });
     batch.set(doc(db, base + '/audit_logs/' + auditId), {
       id: auditId, hotelId, entityType: 'package', entityId: recordId,
-      action: 'released', actorUid: uid, actorName: 'Test Employee', actorRole: role,
+      action: 'released', actorUid: uid, actorName: 'Test Employee', actorRole: options.auditRoleMismatch ? 'other_role' : role,
       actorDepartment: 'Front Desk', summary: 'Released PKG-TEST (Photo ID Verified)', createdAt: serverTimestamp(),
     });
     if (options.allowed) {
@@ -89,6 +90,12 @@ try {
   await scenario('associate', { allowed: false, label: 'deactivated', employeeStatus: 'deactivated' });
   await scenario('associate', { allowed: false, label: 'unverified', emailVerified: false });
   await scenario('hotel_admin', { allowed: false, label: 'cross_property', crossProperty: true });
+  await scenario('associate', { allowed: false, label: 'missing_required_signature', signature: false });
+  await scenario('hotel_admin', { allowed: false, label: 'admin_missing_signature', signature: false });
+  await scenario('associate', { allowed: true, label: 'optional_signature', signature: false, signatureRequired: false });
+  await scenario('hotel_admin', { allowed: false, label: 'unrelated_field_change', extraField: true });
+  await scenario('associate', { allowed: false, label: 'wrong_actor', wrongActor: true });
+  await scenario('associate', { allowed: false, label: 'audit_batch_rejected', auditRoleMismatch: true });
 } finally {
   await deleteAdmin(adminApp);
 }
