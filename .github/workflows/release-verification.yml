@@ -8,6 +8,7 @@ on:
       - 'found-item-ai.test.ts'
       - 'private-media.test.ts'
       - 'claim-matches.test.ts'
+      - 'ai-reliability.test.ts'
       - 'found-room-label.test.ts'
       - 'firestore.rules'
       - 'release.emulator.test.ts'
@@ -37,4 +38,5 @@ jobs:
       - run: npx tsx found-item-ai.test.ts
       - run: npx tsx private-media.test.ts
       - run: npx tsx claim-matches.test.ts
+      - run: npx tsx ai-reliability.test.ts
       - run: npx --yes firebase-tools emulators:exec --project demo-rentrack-release --config firebase.emulator.json --only firestore "npx tsx release.emulator.test.ts"
