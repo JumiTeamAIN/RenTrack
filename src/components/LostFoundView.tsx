@@ -225,7 +225,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
         setCharacteristics(result.distinguishingCharacteristics);
         setDescription(result.summary);
         setKeywordsText(result.keywords.join(', '));
-        if (!finderEditedRef.current) {
+        if (!finderEditedRef.current && result.tagExtractionAvailable !== false) {
           const suggestion = result.foundByName?.trim();
           setFoundByName(suggestion || employee.displayName);
           setFinderSuggested(Boolean(suggestion));
@@ -244,7 +244,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
           const safeLoc = activeLocations.find((l) => l.isRestricted);
           if (safeLoc) setStorageLocationId(safeLoc.id);
         }
-        setAiMessage(`AI description generated (${result.modelUsed}). ${roomDetected ? 'Room tag detected; verify the room and location before saving. ' : ''}Edit any field before saving.`);
+        setAiMessage(result.tagExtractionAvailable === false ? `AI item description generated (${result.modelUsed}). Handwritten tag extraction is temporarily unavailable; verify and enter room and finder details manually.` : `AI description generated (${result.modelUsed}). ${roomDetected ? 'Room tag detected; verify the room and location before saving. ' : ''}Edit any field before saving.`);
       } catch (aiErr) {
         setAiMessage(
           getFriendlyErrorMessage(aiErr, 'AI analysis unavailable. Describe the item manually.')
