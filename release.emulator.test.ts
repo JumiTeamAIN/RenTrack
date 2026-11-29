@@ -224,6 +224,77 @@ async function transferScenario(role: 'associate' | 'manager' | 'hotel_admin', o
   }
 }
 
+async function attachmentScenario(role: 'associate' | 'manager' | 'hotel_admin', options: {
+  label: string; allowed: boolean; crossProperty?: boolean; deactivated?: boolean;
+  unverified?: boolean; terminal?: boolean; inactiveLocation?: boolean;
+  missingLocation?: boolean; wrongName?: boolean; badAudit?: boolean; extraField?: boolean;
+  sensitive?: boolean; missingAudit?: boolean; replaceOld?: boolean; full?: boolean; noPhoto?: boolean; badToken?: boolean;
+}) {
+  const hotelId = 'attach_' + options.label;
+  const uid = 'attach_uid_' + options.label;
+  const email = uid + '@example.test';
+  const base = 'hotels/' + hotelId;
+  const memberHotel = options.crossProperty ? 'other_' + options.label : hotelId;
+  const now = Timestamp.now();
+  await adminDb.doc(base).set({id: hotelId, signatureRequiredForRelease: true});
+  await adminDb.doc('hotels/' + memberHotel + '/employees/' + uid).set({
+    uid, hotelId: memberHotel, email, displayName: 'Test Employee', department: 'Front Desk',
+    role, status: options.deactivated ? 'deactivated' : 'active', createdAt: now, updatedAt: now,
+  });
+  const location = {id:'loc_housekeeping', hotelId, name:'Housekeeping Lost & Found Room', code:'LOC-HK-LF', zone:'Housekeeping', isRestricted:false, active:!options.inactiveLocation, qrPayload:'test', createdAt:now, updatedAt:now};
+  if (!options.missingLocation) await adminDb.doc(base + '/storage_locations/loc_housekeeping').set(location);
+  const original = {
+    id:'lf_test', hotelId, itemCode:'LF-TEST', category:'Eyewear', itemType:'Sunglasses',
+    description:'Tortoiseshell sunglasses', color:'Brown', brand:'', distinguishingCharacteristics:'Dark lenses',
+    keywords:['glasses'], isSensitive:!!options.sensitive, foundByName:'Marie', loggedByUid:'original_logger',
+    loggedByName:'Original Logger', loggedDepartment:'Front Desk', dateFound:'2026-11-29',
+    locationFound:'Guest Room 506', roomNumber:'506', storageLocationId:'loc_cabinet',
+    storageLocationName:'Front Desk Cabinet A', status:options.terminal ? 'Claimed' : 'Unclaimed',
+    mediaRefs:options.noPhoto ? [] : Array.from({length:options.full ? 5 : 1},(_,n)=>({mediaId:'legacy-photo-'+n,accessToken:'legacy-token'})), retentionDays:90,
+    retentionDeadline:'2027-02-27', createdAt:now, updatedAt:now,
+  };
+  await adminDb.doc(base + '/lost_found/lf_test').set(original);
+  const client = initializeApp({projectId,apiKey:'fake-emulator-key',appId:'test-app'},'attach_' + options.label);
+  const db = getFirestore(client);
+  connectFirestoreEmulator(db,host,Number(port),{mockUserToken:{
+    sub:uid,email,email_verified:!options.unverified,firebase:{sign_in_provider:'password',identities:{}},
+  }});
+  try {
+    const ref = doc(db,base + '/lost_found/lf_test');
+    const batch = writeBatch(db);
+    const photo = {mediaId:'new_photo',accessToken:options.badToken ? 'invalid' : 'a'.repeat(48)};
+    const next = [photo,...(options.replaceOld ? [] : original.mediaRefs)];
+    batch.update(ref,{mediaRefs:next,updatedAt:serverTimestamp(),...(options.extraField ? {description:'Altered item'} : {})});
+    if (!options.missingAudit) batch.set(doc(db,base + '/audit_logs/photo_new_photo'),{
+      id:'photo_new_photo',hotelId,entityType:'lost_found',entityId:'lf_test',action:'photo_attached',
+      actorUid:uid,actorName:'Test Employee',actorRole:options.badAudit ? 'invalid_role' : role,
+      actorDepartment:'Front Desk',summary:'Attached photo to LF-TEST',createdAt:serverTimestamp(),
+    });
+    if (options.allowed) {
+      await batch.commit();
+      const saved = (await getDoc(ref)).data();
+      assert.equal(saved?.status,original.status);
+      assert.equal(saved?.storageLocationId,original.storageLocationId);
+      assert.equal(saved?.storageLocationName,original.storageLocationName);
+      assert.equal(saved?.loggedByUid,'original_logger');
+      assert.deepEqual(saved?.mediaRefs,next);
+      assert.equal(saved?.description,original.description);
+      assert.equal((await adminDb.doc(base + '/audit_logs/photo_new_photo').get()).exists,true);
+    } else {
+      await assert.rejects(batch.commit(),(error:any)=>error?.code==='permission-denied');
+      const saved = (await adminDb.doc(base + '/lost_found/lf_test').get()).data();
+      assert.equal(saved?.status,original.status);
+      assert.equal(saved?.storageLocationId,original.storageLocationId);
+      assert.deepEqual(saved?.mediaRefs,original.mediaRefs);
+      assert.equal((await adminDb.doc(base + '/audit_logs/photo_new_photo').get()).exists,false);
+    }
+    console.log('PASS lost-found photo attachment',options.label);
+  } finally {
+    await terminate(db);
+    await deleteApp(client);
+  }
+}
+
 try {
   for (const role of ['associate', 'manager', 'hotel_admin'] as const) {
     await scenario(role, { allowed: true, label: role });
@@ -260,6 +331,22 @@ try {
   await transferScenario('hotel_admin',{label:'wrong_name',allowed:false,wrongName:true});
   await transferScenario('associate',{label:'audit_rejected',allowed:false,badAudit:true});
   await transferScenario('associate',{label:'extra_field',allowed:false,extraField:true});
+  for (const role of ['associate','manager','hotel_admin'] as const) {
+    await attachmentScenario(role,{label:role,allowed:true});
+  }
+  await attachmentScenario('associate',{label:'no_photo',allowed:true,noPhoto:true});
+  await attachmentScenario('manager',{label:'sensitive_manager',allowed:true,sensitive:true});
+  await attachmentScenario('associate',{label:'sensitive_associate',allowed:false,sensitive:true});
+  await attachmentScenario('hotel_admin',{label:'cross_property',allowed:false,crossProperty:true});
+  await attachmentScenario('associate',{label:'deactivated',allowed:false,deactivated:true});
+  await attachmentScenario('associate',{label:'unverified',allowed:false,unverified:true});
+  await attachmentScenario('hotel_admin',{label:'terminal',allowed:false,terminal:true});
+  await attachmentScenario('hotel_admin',{label:'missing_audit',allowed:false,missingAudit:true});
+  await attachmentScenario('associate',{label:'bad_audit',allowed:false,badAudit:true});
+  await attachmentScenario('hotel_admin',{label:'replace_old',allowed:false,replaceOld:true});
+  await attachmentScenario('hotel_admin',{label:'full',allowed:false,full:true});
+  await attachmentScenario('hotel_admin',{label:'bad_token',allowed:false,badToken:true});
+  await attachmentScenario('hotel_admin',{label:'extra_field',allowed:false,extraField:true});
 } finally {
   await deleteAdmin(adminApp);
 }
