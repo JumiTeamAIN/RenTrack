@@ -19,6 +19,7 @@ import {
 } from './firebase';
 import { clearCachedGmailAccessToken } from './gmailAuth';
 import { selectPublicAppUrl } from './publicAppUrl';
+import { validateReleaseSignature } from './releaseSignature';
 import {
   BLUEPRINT_LIMITS,
   DEFAULT_DEPARTMENTS,
@@ -575,9 +576,8 @@ export async function releasePackageRecord(params: {
     releasedAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
-  if (params.releaseSignatureData) {
-    updates.releaseSignatureData = clampStr(params.releaseSignatureData, BLUEPRINT_LIMITS.signatureMax);
-  }
+  const signature = validateReleaseSignature(params.releaseSignatureData);
+  if (signature) updates.releaseSignatureData = signature;
   batch.update(doc(db, 'hotels', params.hotelId, 'packages', params.pkg.id), updates);
 
   const audit = buildAuditLogEntry({
@@ -745,9 +745,8 @@ export async function releaseLostFoundItem(params: {
     releasedAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
-  if (params.releaseSignatureData) {
-    updates.releaseSignatureData = clampStr(params.releaseSignatureData, BLUEPRINT_LIMITS.signatureMax);
-  }
+  const signature = validateReleaseSignature(params.releaseSignatureData);
+  if (signature) updates.releaseSignatureData = signature;
 
   batch.update(doc(db, 'hotels', params.hotelId, 'lost_found', params.item.id), updates);
 
