@@ -58,25 +58,23 @@ function testEmailContentAndPublishedUrl(): void {
   const devEnv: NodeJS.ProcessEnv = {
     APP_URL: 'https://ais-dev-ritwrfpcuz7h3alahlsqct-38458688282.us-west2.run.app',
   };
-  const resolvedFromDev = resolvePublishedAppUrl(devEnv);
-  assert.equal(
-    resolvedFromDev,
-    'https://ais-pre-ritwrfpcuz7h3alahlsqct-38458688282.us-west2.run.app',
-    'Must rewrite ais-dev- preview host to published ais-pre- URL'
-  );
-  assert.ok(!resolvedFromDev.includes('ais-dev-'), 'Never emit AI Studio dev preview host');
+  assert.equal(resolvePublishedAppUrl(devEnv), '', 'Do not guess a production URL from a preview host');
+  assert.equal(resolvePublishedAppUrl({}), '');
+  assert.equal(resolvePublishedAppUrl({ APP_URL: 'https://rentrack-example.ai.studio' }), 'https://rentrack-example.ai.studio');
+  assert.equal(resolvePublishedAppUrl({ APP_URL: 'https://ais-pre-example.us-west2.run.app' }), 'https://ais-pre-example.us-west2.run.app', 'Explicitly supplied published Cloud Run address is allowed');
+  assert.equal(resolvePublishedAppUrl({ APP_URL: 'http://localhost:3000' }), '');
+  assert.equal(resolvePublishedAppUrl({ APP_URL: 'https://example.com/?token=secret' }), '');
+  assert.equal(resolvePublishedAppUrl({ APP_URL: 'https://user:password@example.com' }), '');
+  assert.throws(() => buildInvitationJoinUrl('htl_oceanview', 'inv_abc123', ''), /Publish RenTrack/);
 
   const explicitEnv: NodeJS.ProcessEnv = {
-    RENTRACK_PUBLIC_APP_URL: 'https://rentrack.teamain.org',
-    APP_URL: 'https://ais-dev-ritwrfpcuz7h3alahlsqct-38458688282.us-west2.run.app',
+    RENTRACK_PUBLIC_APP_URL: 'https://rentrack.example',
+    APP_URL: 'https://ais-dev-example.us-west2.run.app',
   };
-  assert.equal(resolvePublishedAppUrl(explicitEnv), 'https://rentrack.teamain.org');
-
-  const joinUrl = buildInvitationJoinUrl('htl_oceanview', 'inv_abc123', resolvedFromDev);
-  assert.equal(
-    joinUrl,
-    'https://ais-pre-ritwrfpcuz7h3alahlsqct-38458688282.us-west2.run.app/?invite=inv_abc123&hotel=htl_oceanview'
-  );
+  const publishedUrl = resolvePublishedAppUrl(explicitEnv);
+  assert.equal(publishedUrl, 'https://rentrack.example');
+  const joinUrl = buildInvitationJoinUrl('htl_oceanview', 'inv_abc123', publishedUrl);
+  assert.equal(joinUrl, 'https://rentrack.example/?invite=inv_abc123&hotel=htl_oceanview');
 
   const built = buildEmployeeInvitationEmail({
     toEmail: 'frontdesk.staff@hotel.example',
@@ -88,7 +86,7 @@ function testEmailContentAndPublishedUrl(): void {
     inviterName: 'Jumi Patel\r\nBcc: attacker@evil.test',
     inviteId: 'inv_abc123',
     expiresAtIso: '2026-12-06T12:00:00.000Z',
-    publicAppUrl: resolvedFromDev,
+    publicAppUrl: publishedUrl,
   });
 
   assert.equal(built.message.subject, "You're invited to join your hotel team on RenTrack");
@@ -112,7 +110,7 @@ function testEmailContentAndPublishedUrl(): void {
     role: 'associate',
     inviterName: 'Jumi Patel',
     inviteId: 'inv_abc123',
-    publicAppUrl: resolvedFromDev,
+    publicAppUrl: publishedUrl,
   });
   const parsedCompose = new URL(composeUrl);
   assert.equal(parsedCompose.origin + parsedCompose.pathname, 'https://mail.google.com/mail/');
@@ -161,6 +159,7 @@ async function testPerAdminGmailOAuthDelivery(): Promise<void> {
       role: 'manager',
       inviterName: 'Admin One',
       inviteId: 'inv_001',
+      publicAppUrl: 'https://rentrack.example',
     },
     {
       gmailAccessToken: '',
@@ -201,6 +200,7 @@ async function testPerAdminGmailOAuthDelivery(): Promise<void> {
       department: 'Concierge',
       role: 'manager',
       inviteId: 'inv_001',
+      publicAppUrl: 'https://rentrack.example',
     },
     {
       gmailAccessToken: 'ya29.other-user-token',
@@ -296,6 +296,7 @@ async function testPerAdminGmailOAuthDelivery(): Promise<void> {
       role: 'associate',
       inviterName: 'Elena Vance',
       inviteId: 'inv_789',
+      publicAppUrl: 'https://rentrack.example',
     },
     {
       gmailAccessToken: 'ya29.valid-admin-token',
@@ -341,6 +342,7 @@ async function testPerAdminGmailOAuthDelivery(): Promise<void> {
       department: 'Front Desk',
       role: 'associate',
       inviteId: 'inv_789',
+      publicAppUrl: 'https://rentrack.example',
     },
     {
       gmailAccessToken: 'ya29.expired-midflight',
@@ -562,7 +564,8 @@ function testArchitectureAndSecurityContracts(): void {
 // -----------------------------------------------------------------------------
 function testNoSecretsCommitted(): void {
   const envExample = fs.readFileSync(path.resolve(process.cwd(), '.env.example'), 'utf-8');
-  assert.match(envExample, /RENTRACK_PUBLIC_APP_URL=/);
+  assert.ok(!/^RENTRACK_PUBLIC_APP_URL=/m.test(envExample), 'Optional URL override must not be requested as a secret');
+  assert.ok(!envExample.includes('ais-pre-'), 'No hardcoded production URL');
   for (const bannedEnv of [
     'GMAIL_SENDER_EMAIL',
     'GMAIL_SENDER_NAME',
