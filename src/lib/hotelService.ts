@@ -20,7 +20,7 @@ import {
 import { clearCachedGmailAccessToken } from './gmailAuth';
 import { selectPublicAppUrl } from './publicAppUrl';
 import { validateReleaseSignature } from './releaseSignature';
-import { normalizeFinderName } from './foundRoomLabel';
+import { normalizeFinderName, normalizeFoundLocation, resolveFoundDate } from './foundRoomLabel';
 import {
   BLUEPRINT_LIMITS,
   DEFAULT_DEPARTMENTS,
@@ -624,10 +624,11 @@ export async function createLostFoundItem(params: {
 }): Promise<string> {
   const id = makeSafeId('lf');
   const shortSeq = id.slice(-4).toUpperCase();
-  const itemCode = `LF-${params.dateFound.replace(/-/g, '')}-${shortSeq}`;
+  const dateFound = resolveFoundDate(params.dateFound, todayDateKey());
+  const itemCode = `LF-${dateFound.replace(/-/g, '')}-${shortSeq}`;
   const retentionDays =
     params.hotel.categoryRetentionDays?.[params.category] ?? params.hotel.defaultRetentionDays ?? 90;
-  const retentionDeadline = addDaysDateKey(params.dateFound, retentionDays);
+  const retentionDeadline = addDaysDateKey(dateFound, retentionDays);
 
   const batch = writeBatch(db);
   const payload: Record<string, unknown> = {
@@ -643,8 +644,8 @@ export async function createLostFoundItem(params: {
     loggedByUid: params.actor.uid,
     loggedByName: clampStr(params.actor.displayName, BLUEPRINT_LIMITS.nameMax),
     loggedDepartment: clampStr(params.actor.department, 80),
-    dateFound: params.dateFound,
-    locationFound: clampStr(params.locationFound, 160),
+    dateFound,
+    locationFound: normalizeFoundLocation(params.locationFound),
     storageLocationId: params.storageLocation.id,
     storageLocationName: clampStr(params.storageLocation.name, BLUEPRINT_LIMITS.nameMax),
     status: 'Unclaimed',

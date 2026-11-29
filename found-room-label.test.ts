@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { parseFoundRoomLabel, parseFoundBySuggestion, normalizeFinderName } from './src/lib/foundRoomLabel';
+import { parseFoundRoomLabel, parseFoundBySuggestion, normalizeFinderName, normalizeFoundLocation, parseFoundDate, resolveFoundDate, parseFoundLocationSuggestion } from './src/lib/foundRoomLabel';
 
 const accepted = [
   ['Room 506', '506'],
@@ -32,3 +32,15 @@ for (const value of [undefined, null, '', '   ', 'unknown', ' UNKNOWN ']) assert
 assert.equal(normalizeFinderName(' Marie '), 'Marie');
 assert.equal(normalizeFinderName('A'.repeat(130)).length, 120);
 console.log('PASS: 8 finder attribution normalization cases');
+
+for (const value of [undefined, null, '', '   ', 'unknown']) assert.equal(normalizeFoundLocation(value), 'Unknown');
+assert.equal(normalizeFoundLocation(' Lobby Lounge '), 'Lobby Lounge');
+assert.equal(parseFoundLocationSuggestion('Pool'), 'Pool');
+assert.equal(parseFoundLocationSuggestion('Unknown'), '');
+assert.equal(parseFoundLocationSuggestion('<script>'), '');
+const today = '2026-11-29';
+for (const value of [undefined, '', '2026-02-30', '2026-13-01', '11/29/26', '2026-11-30']) assert.equal(resolveFoundDate(value, today), today);
+assert.equal(resolveFoundDate('2026-11-27', today), '2026-11-27');
+assert.equal(parseFoundDate('2024-02-29'), '2024-02-29');
+assert.equal(parseFoundDate('2025-02-29'), '');
+console.log('PASS: found location and date defaults (18 cases)');
