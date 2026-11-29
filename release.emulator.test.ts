@@ -153,6 +153,77 @@ async function intakeScenario(role: 'associate' | 'manager' | 'hotel_admin', opt
   }
 }
 
+async function transferScenario(role: 'associate' | 'manager' | 'hotel_admin', options: {
+  label: string; allowed: boolean; crossProperty?: boolean; deactivated?: boolean;
+  unverified?: boolean; terminal?: boolean; inactiveLocation?: boolean;
+  missingLocation?: boolean; wrongName?: boolean; badAudit?: boolean; extraField?: boolean;
+}) {
+  const hotelId = 'transfer_' + options.label;
+  const uid = 'transfer_uid_' + options.label;
+  const email = uid + '@example.test';
+  const base = 'hotels/' + hotelId;
+  const memberHotel = options.crossProperty ? 'other_' + options.label : hotelId;
+  const now = Timestamp.now();
+  await adminDb.doc(base).set({id: hotelId, signatureRequiredForRelease: true});
+  await adminDb.doc('hotels/' + memberHotel + '/employees/' + uid).set({
+    uid, hotelId: memberHotel, email, displayName: 'Test Employee', department: 'Front Desk',
+    role, status: options.deactivated ? 'deactivated' : 'active', createdAt: now, updatedAt: now,
+  });
+  const location = {id:'loc_housekeeping', hotelId, name:'Housekeeping Lost & Found Room', code:'LOC-HK-LF', zone:'Housekeeping', isRestricted:false, active:!options.inactiveLocation, qrPayload:'test', createdAt:now, updatedAt:now};
+  if (!options.missingLocation) await adminDb.doc(base + '/storage_locations/loc_housekeeping').set(location);
+  const original = {
+    id:'lf_test', hotelId, itemCode:'LF-TEST', category:'Eyewear', itemType:'Sunglasses',
+    description:'Tortoiseshell sunglasses', color:'Brown', brand:'', distinguishingCharacteristics:'Dark lenses',
+    keywords:['glasses'], isSensitive:false, foundByName:'Marie', loggedByUid:'original_logger',
+    loggedByName:'Original Logger', loggedDepartment:'Front Desk', dateFound:'2026-11-29',
+    locationFound:'Guest Room 506', roomNumber:'506', storageLocationId:'loc_cabinet',
+    storageLocationName:'Front Desk Cabinet A', status:options.terminal ? 'Claimed' : 'Unclaimed',
+    mediaRefs:[{mediaId:'legacy-photo',accessToken:'legacy-token'}], retentionDays:90,
+    retentionDeadline:'2027-02-27', createdAt:now, updatedAt:now,
+  };
+  await adminDb.doc(base + '/lost_found/lf_test').set(original);
+  const client = initializeApp({projectId,apiKey:'fake-emulator-key',appId:'test-app'},'transfer_' + options.label);
+  const db = getFirestore(client);
+  connectFirestoreEmulator(db,host,Number(port),{mockUserToken:{
+    sub:uid,email,email_verified:!options.unverified,firebase:{sign_in_provider:'password',identities:{}},
+  }});
+  try {
+    const ref = doc(db,base + '/lost_found/lf_test');
+    const batch = writeBatch(db);
+    batch.update(ref,{
+      storageLocationId:location.id, storageLocationName:options.wrongName ? 'Forged Location' : location.name,
+      status:'Transferred', notes:'Moved to housekeeping', updatedAt:serverTimestamp(),
+      ...(options.extraField ? {description:'Altered item'} : {}),
+    });
+    batch.set(doc(db,base + '/audit_logs/aud_transfer'),{
+      id:'aud_transfer',hotelId,entityType:'lost_found',entityId:'lf_test',action:'transferred',
+      actorUid:uid,actorName:'Test Employee',actorRole:options.badAudit ? 'invalid_role' : role,
+      actorDepartment:'Front Desk',summary:'Moved LF-TEST to housekeeping',createdAt:serverTimestamp(),
+    });
+    if (options.allowed) {
+      await batch.commit();
+      const saved = (await getDoc(ref)).data();
+      assert.equal(saved?.status,'Transferred');
+      assert.equal(saved?.storageLocationId,location.id);
+      assert.equal(saved?.storageLocationName,location.name);
+      assert.equal(saved?.loggedByUid,'original_logger');
+      assert.deepEqual(saved?.mediaRefs,original.mediaRefs);
+      assert.equal(saved?.description,original.description);
+      assert.equal((await adminDb.doc(base + '/audit_logs/aud_transfer').get()).exists,true);
+    } else {
+      await assert.rejects(batch.commit(),(error:any)=>error?.code==='permission-denied');
+      const saved = (await adminDb.doc(base + '/lost_found/lf_test').get()).data();
+      assert.equal(saved?.status,original.status);
+      assert.equal(saved?.storageLocationId,original.storageLocationId);
+      assert.equal((await adminDb.doc(base + '/audit_logs/aud_transfer').get()).exists,false);
+    }
+    console.log('PASS lost-found transfer',options.label);
+  } finally {
+    await terminate(db);
+    await deleteApp(client);
+  }
+}
+
 try {
   for (const role of ['associate', 'manager', 'hotel_admin'] as const) {
     await scenario(role, { allowed: true, label: role });
@@ -177,6 +248,18 @@ try {
   await intakeScenario('associate', { label: 'wrong_actor', allowed: false, wrongActor: true });
   await intakeScenario('hotel_admin', { label: 'preloaded_release', allowed: false, injectedRelease: true });
   await intakeScenario('associate', { label: 'invalid_audit', allowed: false, badAudit: true });
+  for (const role of ['associate','manager','hotel_admin'] as const) {
+    await transferScenario(role,{label:role,allowed:true});
+  }
+  await transferScenario('hotel_admin',{label:'cross_property',allowed:false,crossProperty:true});
+  await transferScenario('associate',{label:'deactivated',allowed:false,deactivated:true});
+  await transferScenario('associate',{label:'unverified',allowed:false,unverified:true});
+  await transferScenario('hotel_admin',{label:'terminal',allowed:false,terminal:true});
+  await transferScenario('hotel_admin',{label:'inactive_location',allowed:false,inactiveLocation:true});
+  await transferScenario('hotel_admin',{label:'missing_location',allowed:false,missingLocation:true});
+  await transferScenario('hotel_admin',{label:'wrong_name',allowed:false,wrongName:true});
+  await transferScenario('associate',{label:'audit_rejected',allowed:false,badAudit:true});
+  await transferScenario('associate',{label:'extra_field',allowed:false,extraField:true});
 } finally {
   await deleteAdmin(adminApp);
 }
