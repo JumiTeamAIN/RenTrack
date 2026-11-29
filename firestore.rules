@@ -251,6 +251,51 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // Validate only the changed release fields. Unchanged intake fields retain their
+    // original validation, and all other fields are immutable in this operation.
+    function validReleaseSignature(data, hotelId) {
+      return data.keys().hasAny(['releaseSignatureData'])
+        ? (data.releaseSignatureData is string
+          && data.releaseSignatureData.size() > 0
+          && data.releaseSignatureData.size() <= 60000
+          && data.releaseSignatureData.matches('^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$'))
+        : get(hotelPath(hotelId)).data.signatureRequiredForRelease == false;
+    }
+
+    function validPackageRelease(data, old, hotelId, packageId) {
+      return old.id == packageId && old.hotelId == hotelId
+        && !(old.status in ['Collected', 'Returned to Sender'])
+        && data.status == 'Collected'
+        && data.diff(old).affectedKeys().hasOnly([
+          'status', 'releasedByUid', 'releasedByName', 'releasedToName',
+          'releaseVerification', 'releaseSignatureData', 'releasedAt', 'updatedAt'
+        ])
+        && data.releasedByUid == request.auth.uid
+        && isStringBounded(data.releasedByName, 1, 120)
+        && isStringBounded(data.releasedToName, 1, 160)
+        && isStringBounded(data.releaseVerification, 1, 160)
+        && data.releasedAt == request.time && data.updatedAt == request.time
+        && validReleaseSignature(data, hotelId);
+    }
+
+    function validLostFoundRelease(data, old, hotelId, itemId) {
+      return old.id == itemId && old.hotelId == hotelId
+        && !(old.status in ['Claimed', 'Shipped', 'Donated', 'Disposed'])
+        && data.status in ['Claimed', 'Shipped']
+        && data.diff(old).affectedKeys().hasOnly([
+          'status', 'releasedByUid', 'releasedByName', 'releasedToName',
+          'releaseVerificationMethod', 'releaseMethod', 'releaseSignatureData',
+          'releasedAt', 'updatedAt'
+        ])
+        && data.releasedByUid == request.auth.uid
+        && isStringBounded(data.releasedByName, 1, 120)
+        && isStringBounded(data.releasedToName, 1, 160)
+        && isStringBounded(data.releaseVerificationMethod, 1, 160)
+        && isStringBounded(data.releaseMethod, 1, 80)
+        && data.releasedAt == request.time && data.updatedAt == request.time
+        && validReleaseSignature(data, hotelId);
+    }
+
     function isValidPackage(data, hotelId, packageId) {
       return data.keys().hasAll([
           'id', 'hotelId', 'packageCode', 'recipientName', 'recipientType', 'carrier',
@@ -764,7 +809,10 @@ service cloud.firestore {
         allow update: if isValidId(hotelId)
           && isValidId(packageId)
           && isActiveEmployee(hotelId)
-          && isValidPackage(incoming(), hotelId, packageId)
+          && (((incoming().status == 'Collected') && incoming().status != existing().status
+              || incoming().diff(existing()).affectedKeys().hasAny(['releasedByUid', 'releasedByName', 'releasedToName', 'releaseVerification', 'releaseSignatureData', 'releasedAt']))
+            ? validPackageRelease(incoming(), existing(), hotelId, packageId)
+            : (isValidPackage(incoming(), hotelId, packageId)
           && incoming().id == existing().id
           && incoming().hotelId == existing().hotelId
           && incoming().packageCode == existing().packageCode
@@ -792,7 +840,8 @@ service cloud.firestore {
                 )
               )
             )
-          );
+          )
+            ));
 
         allow delete: if isValidId(hotelId) && isValidId(packageId) && isDemoOwner(hotelId);
       }
@@ -818,7 +867,10 @@ service cloud.firestore {
         allow update: if isValidId(hotelId)
           && isValidId(itemId)
           && isActiveEmployee(hotelId)
-          && isValidLostFound(incoming(), hotelId, itemId)
+          && (((incoming().status in ['Claimed', 'Shipped']) && incoming().status != existing().status
+              || incoming().diff(existing()).affectedKeys().hasAny(['releasedByUid', 'releasedByName', 'releasedToName', 'releaseVerificationMethod', 'releaseMethod', 'releaseSignatureData', 'releasedAt']))
+            ? validLostFoundRelease(incoming(), existing(), hotelId, itemId)
+            : (isValidLostFound(incoming(), hotelId, itemId)
           && incoming().id == existing().id
           && incoming().hotelId == existing().hotelId
           && incoming().itemCode == existing().itemCode
@@ -854,7 +906,8 @@ service cloud.firestore {
                 )
               )
             )
-          );
+          )
+            ));
 
         allow delete: if isValidId(hotelId) && isValidId(itemId) && isDemoOwner(hotelId);
       }

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Eraser } from 'lucide-react';
+import { encodeReleaseSignature } from '../lib/releaseSignature';
 
 interface SignaturePadProps {
   onChange: (dataUrl: string) => void;
@@ -8,7 +9,9 @@ interface SignaturePadProps {
 
 export const SignaturePad: React.FC<SignaturePadProps> = ({ onChange, required }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [drawing, setDrawing] = useState(false);
+  const drawingRef = useRef(false);
+  const hasStrokeRef = useRef(false);
+  const [encodingError, setEncodingError] = useState('');
   const [hasStroke, setHasStroke] = useState(false);
 
   useEffect(() => {
@@ -40,11 +43,13 @@ export const SignaturePad: React.FC<SignaturePadProps> = ({ onChange, required }
     const { x, y } = getCoords(e);
     ctx.beginPath();
     ctx.moveTo(x, y);
-    setDrawing(true);
+    drawingRef.current = true;
+    setEncodingError('');
+    onChange('');
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!drawing) return;
+    if (!drawingRef.current) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -52,15 +57,21 @@ export const SignaturePad: React.FC<SignaturePadProps> = ({ onChange, required }
     const { x, y } = getCoords(e);
     ctx.lineTo(x, y);
     ctx.stroke();
+    hasStrokeRef.current = true;
     setHasStroke(true);
   };
 
   const handlePointerUp = () => {
-    if (!drawing) return;
-    setDrawing(false);
+    if (!drawingRef.current) return;
+    drawingRef.current = false;
     const canvas = canvasRef.current;
-    if (canvas && hasStroke) {
-      onChange(canvas.toDataURL('image/png'));
+    if (canvas && hasStrokeRef.current) {
+      try {
+        onChange(encodeReleaseSignature(canvas));
+      } catch (error) {
+        onChange('');
+        setEncodingError(error instanceof Error ? error.message : 'Unable to save signature. Please clear and sign again.');
+      }
     }
   };
 
@@ -70,6 +81,9 @@ export const SignaturePad: React.FC<SignaturePadProps> = ({ onChange, required }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    drawingRef.current = false;
+    hasStrokeRef.current = false;
+    setEncodingError('');
     setHasStroke(false);
     onChange('');
   };
@@ -106,6 +120,7 @@ export const SignaturePad: React.FC<SignaturePadProps> = ({ onChange, required }
           </div>
         )}
       </div>
+      {encodingError && <p role="alert" className="text-xs text-red-700">{encodingError}</p>}
     </div>
   );
 };
