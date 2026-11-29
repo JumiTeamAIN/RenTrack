@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { parseFoundRoomLabel, parseFoundBySuggestion } from './src/lib/foundRoomLabel';
+import { parseFoundRoomLabel, parseFoundBySuggestion, normalizeFinderName } from './src/lib/foundRoomLabel';
 
 const accepted = [
   ['Room 506', '506'],
@@ -27,3 +27,8 @@ assert.equal(parseFoundBySuggestion('<script>Marie</script>', 'explicit_finder',
 assert.equal(parseFoundBySuggestion('Unknown', 'explicit_finder', 'Room 506'), '');
 assert.equal(parseFoundBySuggestion(undefined, 'explicit_finder', 'Room 506'), '');
 console.log('PASS: 9 finder suggestion cases');
+
+for (const value of [undefined, null, '', '   ', 'unknown', ' UNKNOWN ']) assert.equal(normalizeFinderName(value), 'Unknown');
+assert.equal(normalizeFinderName(' Marie '), 'Marie');
+assert.equal(normalizeFinderName('A'.repeat(130)).length, 120);
+console.log('PASS: 8 finder attribution normalization cases');
