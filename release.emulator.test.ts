@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict';
+import { initializeApp as initAdmin, deleteApp as deleteAdmin } from 'firebase-admin/app';
+import { getFirestore as getAdminDb, Timestamp } from 'firebase-admin/firestore';
+import { initializeApp, deleteApp } from 'firebase/app';
+import { connectFirestoreEmulator, getFirestore, doc, getDoc, serverTimestamp, writeBatch, terminate } from 'firebase/firestore';
+import { validateReleaseSignature } from './src/lib/releaseSignature';
+
+const projectId = 'demo-rentrack-release';
+const emulator = process.env.FIRESTORE_EMULATOR_HOST;
+if (!emulator || !/^(127\.0\.0\.1|localhost):\d+$/.test(emulator)) {
+  throw new Error('This test must run against a local Firestore emulator, never a live database.');
+}
+const [host, port] = emulator.split(':');
+const adminApp = initAdmin({ projectId }, 'release-test-admin');
+const adminDb = getAdminDb(adminApp);
+const signature = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aAuoAAAAASUVORK5CYII=';
+assert.equal(validateReleaseSignature(signature), signature);
+assert.throws(() => validateReleaseSignature('data:image/png;base64,' + 'A'.repeat(60000)), /too large/);
+assert.throws(() => validateReleaseSignature('data:image/png;base64,abc'), /invalid/);
+assert.equal(validateReleaseSignature(undefined), undefined);
+
+async function scenario(role: 'associate' | 'manager' | 'hotel_admin', options: {
+  allowed: boolean; label: string; employeeStatus?: string; emailVerified?: boolean; crossProperty?: boolean; signature?: boolean;
+}) {
+  const hotelId = 'hotel_' + options.label;
+  const memberHotel = options.crossProperty ? 'other_' + options.label : hotelId;
+  const uid = 'uid_' + options.label;
+  const email = uid + '@example.test';
+  const recordId = 'pkg_' + options.label;
+  const auditId = 'aud_' + options.label;
+  const base = 'hotels/' + hotelId;
+  const now = Timestamp.now();
+  await adminDb.doc('hotels/' + memberHotel + '/employees/' + uid).set({
+    uid, hotelId: memberHotel, email, displayName: 'Test Employee', department: 'Front Desk',
+    role, status: options.employeeStatus ?? 'active', createdAt: now, updatedAt: now,
+  });
+  await adminDb.doc(base).set({ id: hotelId, signatureRequiredForRelease: true });
+  await adminDb.doc(base + '/packages/' + recordId).set({
+    id: recordId, hotelId, packageCode: 'PKG-TEST', recipientName: 'Test Guest', recipientType: 'guest',
+    carrier: 'Amazon', trackingNumber: 'TBA123', trackingNormalized: 'TBA123',
+    packageCount: 1, condition: 'Good', storageLocationId: 'receiving', storageLocationName: 'Receiving',
+    status: 'Awaiting Pickup', aiExtracted: false, barcodeDetected: false,
+    receivedByUid: 'original_receiver', receivedByName: 'Original Receiver', receivedDepartment: 'Front Desk',
+    receivedDateKey: '2026-11-29', createdAt: now, updatedAt: now,
+  });
+
+  const client = initializeApp({ projectId, apiKey: 'fake-emulator-key', appId: 'test-app' }, options.label);
+  const db = getFirestore(client);
+  connectFirestoreEmulator(db, host, Number(port), { mockUserToken: {
+    sub: uid, email, email_verified: options.emailVerified !== false,
+    firebase: { sign_in_provider: 'password', identities: {} },
+  } });
+  try {
+    const packageRef = doc(db, base + '/packages/' + recordId);
+    const batch = writeBatch(db);
+    batch.update(packageRef, {
+      status: 'Collected', releasedByUid: uid, releasedByName: 'Test Employee',
+      releasedToName: 'Test Guest', releaseVerification: 'Photo ID Verified',
+      ...(options.signature === false ? {} : { releaseSignatureData: signature }),
+      releasedAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, base + '/audit_logs/' + auditId), {
+      id: auditId, hotelId, entityType: 'package', entityId: recordId,
+      action: 'released', actorUid: uid, actorName: 'Test Employee', actorRole: role,
+      actorDepartment: 'Front Desk', summary: 'Released PKG-TEST (Photo ID Verified)', createdAt: serverTimestamp(),
+    });
+    if (options.allowed) {
+      await batch.commit();
+      const saved = (await getDoc(packageRef)).data();
+      assert.equal(saved?.status, 'Collected');
+      if (options.signature !== false) assert.equal(saved?.releaseSignatureData, signature);
+      assert.equal((await adminDb.doc(base + '/audit_logs/' + auditId).get()).exists, true);
+    } else {
+      await assert.rejects(batch.commit(), (error: any) => error?.code === 'permission-denied');
+      assert.equal((await adminDb.doc(base + '/packages/' + recordId).get()).data()?.status, 'Awaiting Pickup');
+      assert.equal((await adminDb.doc(base + '/audit_logs/' + auditId).get()).exists, false);
+    }
+    console.log('PASS', options.label);
+  } finally {
+    await terminate(db);
+    await deleteApp(client);
+  }
+}
+
+try {
+  for (const role of ['associate', 'manager', 'hotel_admin'] as const) {
+    await scenario(role, { allowed: true, label: role });
+  }
+  await scenario('associate', { allowed: false, label: 'deactivated', employeeStatus: 'deactivated' });
+  await scenario('associate', { allowed: false, label: 'unverified', emailVerified: false });
+  await scenario('hotel_admin', { allowed: false, label: 'cross_property', crossProperty: true });
+} finally {
+  await deleteAdmin(adminApp);
+}
