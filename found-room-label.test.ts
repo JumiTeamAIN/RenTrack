@@ -1,0 +1,29 @@
+import assert from 'node:assert/strict';
+import { parseFoundRoomLabel, parseFoundBySuggestion } from './src/lib/foundRoomLabel';
+
+const accepted = [
+  ['Room 506', '506'],
+  ['Guest Room 1204', '1204'],
+  ['Rm #506A', '506A'],
+  ['Room No. 005', '005'],
+  ['room 5-06', '5-06'],
+  ['  Room A12  ', 'A12'],
+];
+for (const [label, roomNumber] of accepted) {
+  assert.deepEqual(parseFoundRoomLabel(label), { roomNumber, locationFound: 'Guest Room ' + roomNumber });
+}
+for (const label of ['', undefined, null, 506, '506', 'Marie', '11/29/26', 'Model 506', 'Room 506 or 507', 'Room 506, Marie', 'Room 506\nRoom 507', 'Room unknown', 'Room 123456789', '<script>Room 506</script>']) {
+  assert.deepEqual(parseFoundRoomLabel(label), { roomNumber: '', locationFound: '' });
+}
+console.log('PASS: 20 room-tag normalization cases');
+
+assert.equal(parseFoundBySuggestion('Marie,', 'housekeeping_tag', 'Room 506'), 'Marie');
+assert.equal(parseFoundBySuggestion('Ana María O’Neil', 'explicit_finder', ''), 'Ana María O’Neil');
+assert.equal(parseFoundBySuggestion('Marie', 'none', 'Room 506'), '');
+assert.equal(parseFoundBySuggestion('Marie', 'housekeeping_tag', '506'), '');
+assert.equal(parseFoundBySuggestion('Guest', 'explicit_finder', 'Room 506'), '');
+assert.equal(parseFoundBySuggestion('Marie 506', 'explicit_finder', 'Room 506'), '');
+assert.equal(parseFoundBySuggestion('<script>Marie</script>', 'explicit_finder', 'Room 506'), '');
+assert.equal(parseFoundBySuggestion('Unknown', 'explicit_finder', 'Room 506'), '');
+assert.equal(parseFoundBySuggestion(undefined, 'explicit_finder', 'Room 506'), '');
+console.log('PASS: 9 finder suggestion cases');

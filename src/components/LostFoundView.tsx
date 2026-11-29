@@ -104,10 +104,13 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
   const [isSensitive, setIsSensitive] = useState(false);
   const [specialHandling, setSpecialHandling] = useState('');
   const [foundByName, setFoundByName] = useState(employee.displayName);
+  const finderEditedRef = useRef(false);
+  const [finderSuggested, setFinderSuggested] = useState(false);
   const [dateFound, setDateFound] = useState(todayDateKey());
   const [timeFound, setTimeFound] = useState('');
   const [locationFound, setLocationFound] = useState('');
   const [roomNumber, setRoomNumber] = useState('');
+  const locationEditedRef = useRef(false);
   const [storageLocationId, setStorageLocationId] = useState('');
   const [condition, setCondition] = useState('Good');
   const [notes, setNotes] = useState('');
@@ -179,10 +182,13 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
     setIsSensitive(false);
     setSpecialHandling('');
     setFoundByName(employee.displayName);
+    finderEditedRef.current = false;
+    setFinderSuggested(false);
     setDateFound(todayDateKey());
     setTimeFound('');
     setLocationFound('');
     setRoomNumber('');
+    locationEditedRef.current = false;
     setStorageLocationId(activeLocations[0]?.id ?? '');
     setCondition('Good');
     setNotes('');
@@ -219,6 +225,16 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
         setCharacteristics(result.distinguishingCharacteristics);
         setDescription(result.summary);
         setKeywordsText(result.keywords.join(', '));
+        if (!finderEditedRef.current) {
+          const suggestion = result.foundByName?.trim();
+          setFoundByName(suggestion || employee.displayName);
+          setFinderSuggested(Boolean(suggestion));
+        }
+        const roomDetected = Boolean(result.roomNumber && result.locationFound);
+        if (roomDetected && !locationEditedRef.current && !roomNumber && !locationFound) {
+          setRoomNumber((current) => current || result.roomNumber || '');
+          setLocationFound((current) => current || result.locationFound || '');
+        }
         if (result.isSensitiveDocumentOrValuable) {
           setIsSensitive(true);
           setSpecialHandling(
@@ -228,7 +244,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
           const safeLoc = activeLocations.find((l) => l.isRestricted);
           if (safeLoc) setStorageLocationId(safeLoc.id);
         }
-        setAiMessage(`AI description generated (${result.modelUsed}). Edit any field before saving.`);
+        setAiMessage(`AI description generated (${result.modelUsed}). ${roomDetected ? 'Room tag detected; verify the room and location before saving. ' : ''}Edit any field before saving.`);
       } catch (aiErr) {
         setAiMessage(
           getFriendlyErrorMessage(aiErr, 'AI analysis unavailable. Describe the item manually.')
@@ -330,6 +346,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
           item.brand,
           item.description,
           item.locationFound,
+          item.roomNumber,
           ...item.keywords,
         ]
           .filter(Boolean)
@@ -910,7 +927,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                     required
                     maxLength={160}
                     value={locationFound}
-                    onChange={(e) => setLocationFound(e.target.value)}
+                    onChange={(e) => { locationEditedRef.current = true; setLocationFound(e.target.value); }}
                     placeholder="e.g., Lobby Lounge, Room 614"
                     className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
                   />
@@ -924,7 +941,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                     type="text"
                     maxLength={32}
                     value={roomNumber}
-                    onChange={(e) => setRoomNumber(e.target.value)}
+                    onChange={(e) => { locationEditedRef.current = true; setRoomNumber(e.target.value); }}
                     className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
                   />
                 </div>
@@ -951,9 +968,10 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                     required
                     maxLength={120}
                     value={foundByName}
-                    onChange={(e) => setFoundByName(e.target.value)}
+                    onChange={(e) => { finderEditedRef.current = true; setFinderSuggested(false); setFoundByName(e.target.value); }}
                     className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
                   />
+                  <p className="mt-1 text-xs text-slate-600">{finderSuggested ? 'AI suggested this finder from the photographed tag. Verify or edit before saving.' : 'Enter the employee who physically found the item.'} Logged By is recorded separately from your signed-in account.</p>
                 </div>
 
                 <div>
@@ -1275,7 +1293,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                     </div>
                     <div>
                       <dt className="text-slate-500">Found Location</dt>
-                      <dd className="text-slate-900 mt-0.5">{selectedItem.locationFound}</dd>
+                      <dd className="text-slate-900 mt-0.5">{selectedItem.locationFound}{selectedItem.roomNumber && !selectedItem.locationFound.includes(selectedItem.roomNumber) ? ` · Room ${selectedItem.roomNumber}` : ''}</dd>
                     </div>
                     <div>
                       <dt className="text-slate-500">Retention Deadline</dt>
