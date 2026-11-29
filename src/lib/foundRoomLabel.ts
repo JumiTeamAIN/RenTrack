@@ -7,3 +7,12 @@ export function parseFoundRoomLabel(raw: unknown): { roomNumber: string; locatio
   const roomNumber = match[1].toUpperCase();
   return { roomNumber, locationFound: `Guest Room ${roomNumber}` };
 }
+
+// A finder name is an editable tag suggestion, never an authenticated identity.
+export function parseFoundBySuggestion(raw: unknown, evidence: unknown, roomLabel: unknown): string {
+  if (evidence !== 'explicit_finder' && !(evidence === 'housekeeping_tag' && parseFoundRoomLabel(roomLabel).roomNumber)) return '';
+  if (typeof raw !== 'string' || raw.length > 120) return '';
+  const name = raw.trim().replace(/,$/, '').trim().replace(/ +/g, ' ');
+  if (!/^[\p{L}\p{M}][\p{L}\p{M} .’'-]*$/u.test(name) || /^(unknown|not sure|none|n\/a|guest|employee|housekeeping)$/i.test(name)) return '';
+  return name;
+}
