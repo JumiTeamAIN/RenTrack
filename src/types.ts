@@ -2,6 +2,8 @@ export type UserRole = 'hotel_admin' | 'manager' | 'associate';
 export type PlatformRole = 'platform_owner';
 
 export type RecipientType =
+  | 'unknown'
+  | 'departed_guest'
   | 'guest'
   | 'future_guest'
   | 'employee'
