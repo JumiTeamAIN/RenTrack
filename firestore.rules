@@ -153,7 +153,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'name', 'address', 'timezone', 'brandColor', 'isDemo', 'ownerUid',
-          'departments', 'itemCategories', 'defaultRetentionDays', 'categoryRetentionDays',
+          'departments', 'itemCategories', 'defaultRetentionDays', 'categoryRetentionDays', 'packageRetentionDays',
           'signatureRequiredForRelease', 'notificationEmailEnabled',
           'aiModel', 'aiMonthlyLimit', 'aiEnabled', 'aiUsageMonthKey', 'aiUsageCount',
           'subscriptionTier', 'createdAt', 'updatedAt'
@@ -169,6 +169,7 @@ service cloud.firestore {
         && data.departments is list && data.departments.size() >= 1 && data.departments.size() <= 30 && data.departments[0] is string
         && data.itemCategories is list && data.itemCategories.size() >= 1 && data.itemCategories.size() <= 30 && data.itemCategories[0] is string
         && data.defaultRetentionDays is int && data.defaultRetentionDays >= 7 && data.defaultRetentionDays <= 730
+        && (!data.keys().hasAny(['packageRetentionDays']) || (data.packageRetentionDays is int && data.packageRetentionDays >= 7 && data.packageRetentionDays <= 730))
         && data.categoryRetentionDays is map
         && data.signatureRequiredForRelease is bool
         && data.notificationEmailEnabled is bool
