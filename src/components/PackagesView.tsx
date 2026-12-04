@@ -102,7 +102,7 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
 
   // Package intake form fields
   const [recipientName, setRecipientName] = useState('');
-  const [recipientType, setRecipientType] = useState<RecipientType>('guest');
+  const [recipientType, setRecipientType] = useState<RecipientType>('unknown');
   const [roomNumber, setRoomNumber] = useState('');
   const [trackingNumber, setTrackingNumber] = useState('');
   const [carrier, setCarrier] = useState<CarrierType>('UPS');
@@ -162,7 +162,7 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
     setAiExtractedFlag(false);
     setBarcodeDetectedFlag(false);
     setRecipientName('');
-    setRecipientType('guest');
+    setRecipientType('unknown');
     setRoomNumber('');
     setTrackingNumber('');
     setCarrier('UPS');
@@ -642,7 +642,7 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
                       <div className="font-semibold text-slate-900">{pkg.recipientName}</div>
                       <div className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
                         {pkg.packageCode}
-                        {pkg.roomNumber ? ` · Rm ${pkg.roomNumber}` : ` · ${pkg.recipientType.replace('_', ' ')}`}
+                        {pkg.roomNumber ? ` · Rm ${pkg.roomNumber}` : (pkg.recipientType === 'unknown' ? '' : ` · ${pkg.recipientType.replace('_', ' ')}`)}
                         {pkg.packageCount > 1 ? ` · ${pkg.packageCount} pcs` : ''}
                       </div>
                     </td>
@@ -877,20 +877,23 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
 
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Recipient Type
+                    Recipient Type (Optional)
                   </label>
                   <select
                     value={recipientType}
                     onChange={(e) => setRecipientType(e.target.value as RecipientType)}
                     className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm bg-white min-h-[44px]"
                   >
+                    <option value="unknown">Unknown / Not specified</option>
                     <option value="guest">In-House Guest</option>
                     <option value="future_guest">Future Guest (Pre-Arrival)</option>
+                    <option value="departed_guest">Departed Guest</option>
                     <option value="employee">Employee</option>
                     <option value="department">Department</option>
                     <option value="group">Group / Event</option>
                     <option value="other">Other</option>
                   </select>
+                  <p className="text-xs text-slate-500 mt-1">Select only if known. Reservation status is not verified automatically.</p>
                 </div>
 
                 <div>
@@ -902,7 +905,7 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
                     maxLength={32}
                     value={roomNumber}
                     onChange={(e) => setRoomNumber(e.target.value)}
-                    placeholder="Optional for pre-arrival"
+                    placeholder="Enter if known"
                     className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm min-h-[44px]"
                   />
                 </div>
@@ -1161,7 +1164,7 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
                     <div>
                       <dt className="text-slate-500">Recipient Type</dt>
                       <dd className="text-slate-900 mt-0.5">
-                        {selectedPkg.recipientType.replace('_', ' ')}
+                        {selectedPkg.recipientType === 'unknown' ? 'Not specified' : selectedPkg.recipientType.replace('_', ' ')}
                       </dd>
                     </div>
                     <div>

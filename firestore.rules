@@ -319,7 +319,7 @@ service cloud.firestore {
         && isValidId(data.hotelId)
         && isStringBounded(data.packageCode, 1, 64)
         && isStringBounded(data.recipientName, 1, 160)
-        && data.recipientType in ['guest', 'future_guest', 'employee', 'department', 'group', 'other']
+        && data.recipientType in ['unknown', 'guest', 'future_guest', 'departed_guest', 'employee', 'department', 'group', 'other']
         && (!data.keys().hasAny(['roomNumber']) || isStringBounded(data.roomNumber, 0, 32))
         && (!data.keys().hasAny(['trackingNumber']) || isStringBounded(data.trackingNumber, 0, 120))
         && (!data.keys().hasAny(['trackingNormalized']) || isStringBounded(data.trackingNormalized, 0, 120))
