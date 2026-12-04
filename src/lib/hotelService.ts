@@ -401,7 +401,7 @@ export async function createPackageRecord(params: {
   hotel: HotelProperty;
   actor: EmployeeRecord;
   recipientName: string;
-  recipientType: RecipientType;
+  recipientType?: RecipientType;
   roomNumber?: string;
   trackingNumber?: string;
   carrier: CarrierType;
@@ -430,7 +430,7 @@ export async function createPackageRecord(params: {
     hotelId: params.hotel.id,
     packageCode,
     recipientName: clampStr(params.recipientName, BLUEPRINT_LIMITS.recipientNameMax),
-    recipientType: params.recipientType,
+    recipientType: params.recipientType ?? 'unknown',
     carrier: params.carrier,
     packageCount: Math.max(1, Math.min(999, Math.round(params.packageCount || 1))),
     condition: params.condition,
