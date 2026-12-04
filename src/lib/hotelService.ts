@@ -1427,6 +1427,9 @@ export async function updateHotelConfiguration(params: {
   if (params.updates.brandColor !== undefined) clean.brandColor = params.updates.brandColor;
   if (params.updates.departments !== undefined) clean.departments = params.updates.departments.slice(0, 30);
   if (params.updates.itemCategories !== undefined) clean.itemCategories = params.updates.itemCategories.slice(0, 30);
+  if (params.updates.packageRetentionDays !== undefined) {
+    clean.packageRetentionDays = Math.max(7, Math.min(730, Math.round(params.updates.packageRetentionDays)));
+  }
   if (params.updates.defaultRetentionDays !== undefined) {
     clean.defaultRetentionDays = Math.max(7, Math.min(730, Math.round(params.updates.defaultRetentionDays)));
   }
