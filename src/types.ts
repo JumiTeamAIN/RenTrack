@@ -160,6 +160,7 @@ export interface EmployeeRecord {
   status: 'active' | 'deactivated';
   invitedByUid?: string;
   inviteId?: string;
+  deactivatedAt?: unknown;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

@@ -29,6 +29,7 @@ import { provisionOrResetDemoHotel } from '../lib/demoData';
 import {
   auth,
   formatShortDateTime,
+  toDate,
   getFriendlyErrorMessage,
   hasGoogleProvider,
   hasPasswordProvider,
@@ -129,6 +130,48 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     'property'
   );
 
+  // Archival is a read-only roster classification; access remains deactivated.
+  const [employeeFilter, setEmployeeFilter] = useState<'active' | 'inactive' | 'archived'>('active');
+  const [inviteFilter, setInviteFilter] = useState<'pending' | 'recent' | 'archived'>('pending');
+  const [rosterSearch, setRosterSearch] = useState('');
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  useEffect(() => {
+    setEmployeeFilter('active');
+    setInviteFilter('pending');
+    setRosterSearch('');
+  }, [hotel.id]);
+  const daysSince = (value: unknown) => {
+    const date = toDate(value);
+    return date ? Math.max(0, Math.floor((nowMs - date.getTime()) / 86400000)) : null;
+  };
+  const employeeGroup = (emp: EmployeeRecord) => {
+    if (emp.status === 'active') return 'active';
+    const age = daysSince(emp.deactivatedAt);
+    return age !== null && age >= 90 ? 'archived' : 'inactive';
+  };
+  const inviteGroup = (inv: EmployeeInvite) => {
+    const status = getEffectiveInviteStatus(inv, nowMs);
+    if (status === 'pending') return 'pending';
+    const age = daysSince(status === 'accepted' ? inv.acceptedAt : status === 'revoked' ? inv.revokedAt : inv.expiresAt);
+    return age !== null && age >= 30 ? 'archived' : 'recent';
+  };
+  const employeeGroups = {
+    active: employees.filter(e => employeeGroup(e) === 'active'),
+    inactive: employees.filter(e => employeeGroup(e) === 'inactive'),
+    archived: employees.filter(e => employeeGroup(e) === 'archived'),
+  };
+  const inviteGroups = {
+    pending: invites.filter(i => inviteGroup(i) === 'pending'),
+    recent: invites.filter(i => inviteGroup(i) === 'recent'),
+    archived: invites.filter(i => inviteGroup(i) === 'archived'),
+  };
+  const visibleEmployees = employeeGroups[employeeFilter].filter(e =>
+    [e.displayName, e.email, e.department, e.role].some(value => value.toLowerCase().includes(rosterSearch.trim().toLowerCase()))
+  );
   // Property settings state
   const [hotelName, setHotelName] = useState(hotel.name);
   const [address, setAddress] = useState(hotel.address);
@@ -1055,10 +1098,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
             <div className="px-5 py-3 border-b border-slate-100 text-xs font-semibold text-slate-600">
-              Active &amp; Deactivated Property Accounts ({employees.length})
+              Property Accounts
+              <div className="flex flex-wrap gap-2 mt-3">
+                {(['active', 'inactive', 'archived'] as const).map(group => (
+                  <button key={group} type="button" aria-pressed={employeeFilter === group} onClick={() => setEmployeeFilter(group)} className={`px-3 py-2 rounded-lg border text-xs ${employeeFilter === group ? 'bg-teal-50 border-teal-300 text-teal-800' : 'bg-white border-slate-200'}`}>
+                    {group === 'active' ? 'Active' : group === 'inactive' ? 'Deactivated' : 'Archived'} ({employeeGroups[group].length})
+                  </button>
+                ))}
+              </div>
+              <input aria-label="Search property accounts" value={rosterSearch} onChange={e => setRosterSearch(e.target.value)} placeholder="Search name, email, or department" className="mt-3 w-full border border-slate-200 rounded-lg px-3 py-2 text-sm" />
+              <p className="mt-2 font-normal">Deactivated accounts move to Archived after 90 days. No records or global accounts are deleted.</p>
             </div>
             <div className="divide-y divide-slate-100">
-              {employees.map((emp) => (
+              {visibleEmployees.length === 0 && <p className="p-4 text-sm text-slate-500">No accounts in this view.</p>}
+              {visibleEmployees.map((emp) => (
                 <div
                   key={emp.uid}
                   className="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
@@ -1066,13 +1119,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div>
                     <div className="text-sm font-semibold text-slate-900">{emp.displayName}</div>
                     <div className="text-xs text-slate-500">
-                      {emp.email} · {emp.department} · {emp.status}
+                      {emp.email} · {emp.department} · {employeeGroup(emp) === 'archived' ? 'archived (access deactivated)' : emp.status}
+                      {emp.status === 'deactivated' && (
+                        <div className="mt-1">{daysSince(emp.deactivatedAt) === null ? 'Deactivation date unknown (legacy record)' : `Deactivated ${daysSince(emp.deactivatedAt)} days ago · ${formatShortDateTime(emp.deactivatedAt)}`}
+                          {daysSince(emp.deactivatedAt) !== null && daysSince(emp.deactivatedAt)! >= 365 && ' · Retention review eligible'}
+                        </div>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
                     <select
                       value={emp.role}
-                      disabled={emp.uid === employee.uid}
+                      disabled={emp.uid === employee.uid || emp.status !== 'active'}
                       onChange={(e) =>
                         void updateEmployeeAccount({
                           hotelId: hotel.id,
@@ -1121,11 +1179,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {invites.length > 0 && (
             <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
               <div className="px-5 py-3 border-b border-slate-100 text-xs font-semibold text-slate-600">
-                Property Invitations ({invites.length})
+                Property Invitations
+                <div className="flex flex-wrap gap-2 mt-3">
+                  {(['pending', 'recent', 'archived'] as const).map(group => (
+                    <button key={group} type="button" aria-pressed={inviteFilter === group} onClick={() => setInviteFilter(group)} className={`px-3 py-2 rounded-lg border text-xs ${inviteFilter === group ? 'bg-teal-50 border-teal-300 text-teal-800' : 'bg-white border-slate-200'}`}>
+                      {group === 'pending' ? 'Pending' : group === 'recent' ? 'Recent history' : 'Archived'} ({inviteGroups[group].length})
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-2 font-normal">Completed or expired invitations move to Archived after 30 days.</p>
               </div>
               <div className="divide-y divide-slate-100">
-                {invites.map((inv) => {
-                  const effectiveStatus = getEffectiveInviteStatus(inv);
+                {inviteGroups[inviteFilter].length === 0 && <p className="p-4 text-sm text-slate-500">No invitations in this view.</p>}
+                {inviteGroups[inviteFilter].map((inv) => {
+                  const effectiveStatus = getEffectiveInviteStatus(inv, nowMs);
                   const deliveryStatus = inv.emailDeliveryStatus ?? 'not_sent';
                   const isInviteBusy = inviteBusyId === inv.id;
                   const canManagePending =
