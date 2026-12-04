@@ -560,6 +560,33 @@ export async function correctPackageRecord(params: {
   }
 }
 
+export async function disposePackageRecord(params: {
+  hotelId: string;
+  pkg: PackageRecord;
+  status: 'Returned to Sender' | 'Disposed' | 'Donated';
+  reason: string;
+  actor: EmployeeRecord;
+}): Promise<void> {
+  const reason = clampStr(params.reason.trim(), 400);
+  if (!reason) throw new Error('Disposition reason is required.');
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'hotels', params.hotelId, 'packages', params.pkg.id), {
+    status: params.status,
+    dispositionApprovedByUid: params.actor.uid,
+    dispositionApprovedByName: clampStr(params.actor.displayName, BLUEPRINT_LIMITS.nameMax),
+    dispositionApprovedAt: serverTimestamp(),
+    dispositionReason: reason,
+    updatedAt: serverTimestamp(),
+  });
+  const audit = buildAuditLogEntry({
+    hotelId: params.hotelId, entityType: 'package', entityId: params.pkg.id,
+    action: 'disposition_approved', actor: params.actor,
+    summary: `Recorded ${params.status} for ${params.pkg.packageCode}: ${reason.slice(0, 200)}`,
+  });
+  batch.set(doc(db, 'hotels', params.hotelId, 'audit_logs', audit.id), audit.data);
+  await batch.commit();
+}
+
 export async function releasePackageRecord(params: {
   hotelId: string;
   pkg: PackageRecord;

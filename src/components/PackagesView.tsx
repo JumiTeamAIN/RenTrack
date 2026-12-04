@@ -22,6 +22,7 @@ import {
   createPackageRecord,
   normalizeTracking,
   releasePackageRecord,
+  disposePackageRecord,
   transferPackageLocation,
 } from '../lib/hotelService';
 import {
@@ -64,6 +65,8 @@ const STATUSES: PackageStatus[] = [
   'Transferred',
   'Collected',
   'Returned to Sender',
+  'Disposed',
+  'Donated',
   'Exception / Investigation',
 ];
 
@@ -118,7 +121,7 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
 
   // Detail / Release / Transfer / Correct drawer
   const [selectedPkg, setSelectedPkg] = useState<PackageRecord | null>(null);
-  const [drawerMode, setDrawerMode] = useState<'view' | 'release' | 'transfer' | 'correct'>('view');
+  const [drawerMode, setDrawerMode] = useState<'view' | 'release' | 'transfer' | 'correct' | 'disposition'>('view');
   const [releasedToName, setReleasedToName] = useState('');
   const [releaseVerification, setReleaseVerification] = useState('Photo ID Verified');
   const [releaseSignatureData, setReleaseSignatureData] = useState('');
@@ -131,6 +134,9 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
   const [correctCarrier, setCorrectCarrier] = useState<CarrierType>('UPS');
   const [correctStatus, setCorrectStatus] = useState<PackageStatus>('Awaiting Pickup');
   const [correctReason, setCorrectReason] = useState('');
+  const [dispositionStatus, setDispositionStatus] = useState<'Returned to Sender' | 'Disposed' | 'Donated'>('Returned to Sender');
+  const [dispositionReason, setDispositionReason] = useState('');
+  const [dispositionConfirmed, setDispositionConfirmed] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -305,7 +311,7 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
 
     return packages.filter((p) => {
       if (statusFilter === 'active') {
-        if (p.status === 'Collected' || p.status === 'Returned to Sender') return false;
+        if (['Collected', 'Returned to Sender', 'Disposed', 'Donated'].includes(p.status)) return false;
       } else if (statusFilter !== 'all' && p.status !== statusFilter) {
         return false;
       }
@@ -354,6 +360,9 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
   const openPackageDrawer = (pkg: PackageRecord) => {
     setSelectedPkg(pkg);
     setDrawerMode('view');
+    setDispositionStatus('Returned to Sender');
+    setDispositionReason('');
+    setDispositionConfirmed(false);
     setReleasedToName(pkg.recipientName);
     setReleaseVerification('Photo ID Verified');
     setReleaseSignatureData('');
@@ -459,7 +468,7 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
   };
 
   const isTerminal = (status: PackageStatus) =>
-    status === 'Collected' || status === 'Returned to Sender';
+    ['Collected', 'Returned to Sender', 'Disposed', 'Donated'].includes(status);
 
   const canManageOrCorrect =
     effectiveRole === 'hotel_admin' || effectiveRole === 'manager';
@@ -1106,6 +1115,9 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
                     </button>
                   </>
                 )}
+                {canManageOrCorrect && !isTerminal(selectedPkg.status) && (
+                  <button type="button" onClick={() => setDrawerMode('disposition')} className="px-3 py-1.5 rounded-md text-xs font-medium min-h-[36px] text-amber-800">Record disposition</button>
+                )}
                 {canManageOrCorrect && (
                   <button
                     type="button"
@@ -1205,6 +1217,13 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
                     )}
                   </dl>
 
+                  {selectedPkg.dispositionApprovedByUid && (
+                    <div className="rounded-xl border border-slate-200 p-4 space-y-2 text-xs">
+                      <div className="font-semibold">Disposition history: {selectedPkg.status}</div>
+                      <div>Authorized by {selectedPkg.dispositionApprovedByName} · {formatShortDateTime(selectedPkg.dispositionApprovedAt)}</div>
+                      <div>{selectedPkg.dispositionReason}</div>
+                    </div>
+                  )}
                   {selectedPkg.status === 'Collected' && (
                     <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 space-y-2 text-xs">
                       <div className="font-semibold text-emerald-900 flex items-center gap-1.5">
@@ -1302,7 +1321,7 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
                       onChange={(e) => setTransferStatus(e.target.value as PackageStatus)}
                       className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm bg-white min-h-[44px]"
                     >
-                      {STATUSES.filter((s) => s !== 'Collected' && s !== 'Returned to Sender').map(
+                      {STATUSES.filter((s) => !isTerminal(s)).map(
                         (s) => (
                           <option key={s} value={s}>
                             {s}
@@ -1331,6 +1350,31 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
                 </form>
               )}
 
+              {drawerMode === 'disposition' && canManageOrCorrect && !isTerminal(selectedPkg.status) && (
+                <form className="space-y-4" onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (actionBusy || !dispositionConfirmed || !dispositionReason.trim()) return;
+                  setActionBusy(true); setActionError(null);
+                  try {
+                    await disposePackageRecord({hotelId: hotel.id, pkg: selectedPkg, status: dispositionStatus, reason: dispositionReason, actor: employee});
+                    setSelectedPkg(null);
+                  } catch (err) {
+                    setActionError(getFriendlyErrorMessage(err, 'Unable to record disposition.'));
+                  } finally { setActionBusy(false); }
+                }}>
+                  <p className="text-xs text-amber-900 bg-amber-50 p-3 rounded-lg">Record an action already completed under hotel policy and applicable requirements. This removes the item from active inventory, not its history.</p>
+                  <label className="block text-sm">Final disposition
+                    <select className="block w-full border rounded-lg p-2" value={dispositionStatus} onChange={e => {setDispositionStatus(e.target.value as typeof dispositionStatus); setDispositionConfirmed(false);}}>
+                      <option>Returned to Sender</option><option>Disposed</option><option>Donated</option>
+                    </select>
+                  </label>
+                  <label className="block text-sm">Reason and contact attempts (required)
+                    <textarea required maxLength={400} className="block w-full border rounded-lg p-2" value={dispositionReason} onChange={e => setDispositionReason(e.target.value)} />
+                  </label>
+                  <label className="flex gap-2 text-sm"><input type="checkbox" checked={dispositionConfirmed} onChange={e => setDispositionConfirmed(e.target.checked)} />I confirm the action is completed and complies with hotel policy and applicable requirements.</label>
+                  <button type="submit" disabled={actionBusy || !dispositionConfirmed || !dispositionReason.trim()} className="w-full bg-teal-700 text-white rounded-lg p-3 disabled:opacity-50">Save disposition</button>
+                </form>
+              )}
               {drawerMode === 'correct' && canManageOrCorrect && (
                 <form onSubmit={(e) => void handleCorrectionSubmit(e)} className="space-y-4">
                   <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg p-3 flex items-center gap-2">
@@ -1399,7 +1443,7 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
                       onChange={(e) => setCorrectStatus(e.target.value as PackageStatus)}
                       className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm bg-white min-h-[44px]"
                     >
-                      {STATUSES.map((s) => (
+                      {STATUSES.filter((s) => s === selectedPkg.status || (!isTerminal(selectedPkg.status) && !isTerminal(s))).map((s) => (
                         <option key={s} value={s}>
                           {s}
                         </option>
