@@ -37,7 +37,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     const receivedMonth = packages.filter((p) => p.receivedDateKey >= monthAgo).length;
     const collected = packages.filter((p) => p.status === 'Collected');
     const outstanding = packages.filter(
-      (p) => !['Collected', 'Returned to Sender'].includes(p.status)
+      (p) => !['Collected', 'Returned to Sender', 'Disposed', 'Donated'].includes(p.status)
     );
 
     // Average hours before collection
@@ -138,6 +138,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         'Department',
         'Released To',
         'Released By',
+        'Disposition Approved By',
+        'Disposition Reason',
       ],
       packages.map((p) => [
         p.packageCode,
@@ -153,6 +155,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         p.receivedDepartment,
         p.releasedToName ?? '',
         p.releasedByName ?? '',
+        p.dispositionApprovedByName ?? '',
+        p.dispositionReason ?? '',
       ])
     );
   };
