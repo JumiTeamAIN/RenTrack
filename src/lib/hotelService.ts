@@ -1,5 +1,6 @@
 import {
   doc,
+  deleteField,
   getDoc,
   serverTimestamp,
   setDoc,
@@ -1420,6 +1421,7 @@ export async function updateEmployeeAccount(params: {
     role: params.role,
     department: clampStr(params.department, 80),
     status: params.status,
+    ...(params.status === 'active' ? { deactivatedAt: deleteField() } : params.target.status === 'active' ? { deactivatedAt: serverTimestamp() } : {}),
     updatedAt: serverTimestamp(),
   });
   const audit = buildAuditLogEntry({
