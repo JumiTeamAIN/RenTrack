@@ -21,6 +21,8 @@ export type PackageStatus =
   | 'Transferred'
   | 'Collected'
   | 'Returned to Sender'
+  | 'Disposed'
+  | 'Donated'
   | 'Exception / Investigation';
 
 export type LostFoundStatus =
@@ -242,6 +244,10 @@ export interface PackageRecord {
   releasedByUid?: string;
   releasedByName?: string;
   releasedToName?: string;
+  dispositionApprovedByUid?: string;
+  dispositionApprovedByName?: string;
+  dispositionApprovedAt?: unknown;
+  dispositionReason?: string;
   releaseVerification?: string;
   releaseSignatureData?: string;
   releasedAt?: unknown;
