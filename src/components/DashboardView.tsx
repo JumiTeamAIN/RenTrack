@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -44,8 +44,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigate,
 }) => {
   const [quickSearch, setQuickSearch] = useState('');
-  const today = todayDateKey();
-  const soonDate = addDaysDateKey(today, 14);
+  const [today, setToday] = useState(() => todayDateKey());
+  useEffect(() => {
+    const timer = window.setInterval(() => setToday(todayDateKey()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const soonDate = addDaysDateKey(today, 7);
+  const packageRetention = hotel.packageRetentionDays ?? 90;
 
   const metrics = useMemo(() => {
     const receivedToday = packages.filter((p) => p.receivedDateKey === today).length;
@@ -67,14 +72,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         item.status === 'Transferred'
     );
 
-    const approachingRetention = lostFound.filter((item) => {
-      if (['Claimed', 'Shipped', 'Donated', 'Disposed'].includes(item.status)) return false;
-      return item.retentionDeadline <= soonDate;
-    });
+    // A review deadline is advisory only. Never remove records or change item status here.
+    const retentionQueue = [
+      ...packages.filter((p) => !['Collected', 'Returned to Sender'].includes(p.status) && /^\d{4}-\d{2}-\d{2}$/.test(p.receivedDateKey)).map((p) => ({
+        id: `pkg-${p.id}`, tab: 'packages' as const, name: `${p.recipientName} (${p.packageCode})`,
+        location: p.storageLocationName, start: p.receivedDateKey, deadline: addDaysDateKey(p.receivedDateKey, packageRetention), status: p.status,
+      })),
+      ...lostFound.filter((i) => !['Claimed', 'Shipped', 'Donated', 'Disposed'].includes(i.status) && /^\d{4}-\d{2}-\d{2}$/.test(i.retentionDeadline)).map((i) => ({
+        id: `lf-${i.id}`, tab: 'lost_found' as const, name: `${i.itemType} (${i.itemCode})`,
+        location: i.storageLocationName, start: i.dateFound, deadline: i.retentionDeadline, status: i.status,
+      })),
+    ].filter((i) => i.deadline <= soonDate).sort((a, b) => a.deadline.localeCompare(b.deadline));
+    const approachingRetention = retentionQueue.filter((i) => i.deadline > today);
+    const dueRetention = retentionQueue.filter((i) => i.deadline <= today);
 
     const managementAttention = [
-      ...packages.filter((p) => p.status === 'Exception / Investigation'),
-      ...lostFound.filter((i) => i.status === 'Pending Disposal' || (i.retentionDeadline <= today && !['Claimed', 'Shipped', 'Donated', 'Disposed'].includes(i.status))),
+      ...packages.filter((p) => p.status === 'Exception / Investigation' && !dueRetention.some((i) => i.id === `pkg-${p.id}`)),
+      ...lostFound.filter((i) => i.status === 'Pending Disposal' && !dueRetention.some((r) => r.id === `lf-${i.id}`)),
+      ...dueRetention,
     ];
 
     return {
@@ -83,9 +98,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       collectedToday,
       unclaimedCount: unclaimedItems.length,
       approachingRetention,
+      dueRetention,
+      retentionQueue,
       attentionCount: managementAttention.length,
     };
-  }, [packages, lostFound, today, soonDate]);
+  }, [packages, lostFound, today, soonDate, packageRetention]);
 
   const handleQuickSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -234,16 +251,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => onNavigate('lost_found')}
+              onClick={() => onNavigate('packages')}
               className="text-xs font-medium text-teal-700 hover:text-teal-800 inline-flex items-center gap-1"
             >
-              <span>View all</span>
+              <span>Packages</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
 
+          <div className="px-5 py-3 bg-amber-50 text-xs text-amber-900">{metrics.dueRetention.length} due for review · {metrics.approachingRetention.length} due within 7 days. Review hotel policy and any claims or holds before disposition. No items are automatically deleted.</div>
           <div className="divide-y divide-slate-100">
-            {metrics.approachingRetention.length === 0 &&
+            {metrics.retentionQueue.length === 0 &&
             packages.filter((p) => p.status === 'Exception / Investigation').length === 0 &&
             claims.filter((c) => c.claimStatus === 'Open').length === 0 ? (
               <div className="p-6 text-center text-sm text-slate-500">
@@ -251,23 +269,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
             ) : (
               <>
-                {metrics.approachingRetention.slice(0, 4).map((item) => (
+                {metrics.retentionQueue.map((item) => (
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => onNavigate('lost_found')}
+                    onClick={() => onNavigate(item.tab)}
                     className="w-full px-5 py-3.5 text-left hover:bg-slate-50 flex items-center justify-between gap-3 transition-colors"
                   >
                     <div className="min-w-0">
-                      <div className="text-sm font-medium text-slate-900 truncate">
-                        {item.itemType} ({item.itemCode})
-                      </div>
-                      <div className="text-xs text-slate-500 truncate">
-                        {item.category} · {item.storageLocationName} · Deadline {item.retentionDeadline}
-                      </div>
+                      <div className="text-sm font-medium text-slate-900 truncate">{item.name}</div>
+                      <div className="text-xs text-slate-500">{item.tab === 'packages' ? 'Package' : 'Lost & Found'} · {item.location} · Review {item.deadline}</div>
+                      <div className="text-xs text-slate-500">Logged date: {item.start} · {item.status}</div>
                     </div>
-                    <span className="text-xs font-medium text-amber-700 whitespace-nowrap shrink-0">
-                      {item.retentionDeadline <= today ? 'Past Deadline' : 'Review Due'}
+                    <span className={`text-xs font-medium whitespace-nowrap shrink-0 ${item.deadline <= today ? 'text-red-700' : 'text-amber-700'}`}>
+                      {item.deadline <= today ? 'Review required' : 'Due within 7 days'}
                     </span>
                   </button>
                 ))}

@@ -136,6 +136,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [deptsText, setDeptsText] = useState(hotel.departments.join(', '));
   const [catsText, setCatsText] = useState(hotel.itemCategories.join(', '));
   const [defaultRetention, setDefaultRetention] = useState(hotel.defaultRetentionDays);
+  const [packageRetention, setPackageRetention] = useState(hotel.packageRetentionDays ?? 90);
   const [signatureReq, setSignatureReq] = useState(hotel.signatureRequiredForRelease);
   const [notifEnabled, setNotifEnabled] = useState(hotel.notificationEmailEnabled);
 
@@ -198,6 +199,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setDeptsText(hotel.departments.join(', '));
     setCatsText(hotel.itemCategories.join(', '));
     setDefaultRetention(hotel.defaultRetentionDays);
+    setPackageRetention(hotel.packageRetentionDays ?? 90);
     setSignatureReq(hotel.signatureRequiredForRelease);
     setNotifEnabled(hotel.notificationEmailEnabled);
     setAiModel(hotel.aiModel);
@@ -250,6 +252,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           departments: departments.length > 0 ? departments : hotel.departments,
           itemCategories: itemCategories.length > 0 ? itemCategories : hotel.itemCategories,
           defaultRetentionDays: defaultRetention,
+          packageRetentionDays: packageRetention,
           signatureRequiredForRelease: signatureReq,
           notificationEmailEnabled: notifEnabled,
         },
@@ -811,6 +814,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 onChange={(e) => setDefaultRetention(Number(e.target.value) || 90)}
                 className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm font-mono tabular-nums disabled:bg-slate-50 min-h-[44px]"
               />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Package retention review (days)</label>
+              <input type="number" min={7} max={730} step={1} disabled={!isAdmin} value={packageRetention} onChange={(e) => setPackageRetention(Number(e.target.value) || 90)} className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm disabled:bg-slate-50 min-h-[44px]" />
+              <p className="text-xs text-slate-500 mt-1">Review reminder only; does not authorize disposal or delete records. Applies to outstanding packages.</p>
             </div>
             <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-slate-700 mb-1">

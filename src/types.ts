@@ -135,6 +135,7 @@ export interface HotelProperty {
   departments: string[];
   itemCategories: string[];
   defaultRetentionDays: number;
+  packageRetentionDays?: number;
   categoryRetentionDays: Record<string, number>;
   signatureRequiredForRelease: boolean;
   notificationEmailEnabled: boolean;
