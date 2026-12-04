@@ -184,7 +184,7 @@ service cloud.firestore {
 
     function isValidEmployee(data, hotelId, employeeUid) {
       return data.keys().hasAll(['uid', 'hotelId', 'email', 'displayName', 'role', 'department', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'hotelId', 'email', 'displayName', 'role', 'department', 'status', 'invitedByUid', 'inviteId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'hotelId', 'email', 'displayName', 'role', 'department', 'status', 'invitedByUid', 'inviteId', 'deactivatedAt', 'createdAt', 'updatedAt'])
         && data.uid == employeeUid
         && isValidId(data.uid)
         && data.hotelId == hotelId
@@ -196,6 +196,7 @@ service cloud.firestore {
         && data.status in ['active', 'deactivated']
         && (!data.keys().hasAny(['invitedByUid']) || isValidId(data.invitedByUid))
         && (!data.keys().hasAny(['inviteId']) || isValidId(data.inviteId))
+        && (!data.keys().hasAny(['deactivatedAt']) || (data.status == 'deactivated' && data.deactivatedAt is timestamp))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -783,7 +784,9 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
-            (isHotelAdmin(hotelId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'department', 'status', 'updatedAt']))
+            (isHotelAdmin(hotelId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'department', 'status', 'deactivatedAt', 'updatedAt'])
+              && (incoming().status != 'deactivated' || existing().status == 'deactivated' || incoming().deactivatedAt == request.time)
+              && (existing().status != 'deactivated' || incoming().status != 'deactivated' || !incoming().diff(existing()).affectedKeys().hasAny(['deactivatedAt'])))
             || (
               isDemoOwner(hotelId)
               && employeeUid == request.auth.uid
