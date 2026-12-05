@@ -582,6 +582,57 @@ async function createApp() {
     }catch{res.status(409).json({error:'Recovery not completed. Verify property ownership, target registration, recent MFA and service permissions, then refresh.'});}
   });
 
+  // Platform audit metadata only; never expose operational guest records.
+  app.get('/api/platform/audit',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
+    res.setHeader('Cache-Control','no-store');
+    const uid=(process.env.RENTRACK_PLATFORM_OWNER_UID||'').trim(),actor=req.authUser;
+    if(!uid||!adminApp||firestoreDatabaseId==='(default)'){res.sendStatus(503);return;}
+    if(!actor||actor.uid!==uid||actor.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
+    if(!checkRateLimit('platform-audit:'+uid,20,60000)){res.sendStatus(429);return;}
+    try{
+      const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
+      if(verified.uid!==uid||!verified.email_verified||verified.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
+      const db=getFirestore(adminApp,firestoreDatabaseId),cursor=req.query.cursor;
+      let query=db.collection('platform_audit_logs').orderBy('createdAt','desc').orderBy('__name__','desc').limit(26);
+      if(cursor!==undefined){
+        if(typeof cursor!=='string'||!VALID_ID_REGEX.test(cursor)){res.sendStatus(400);return;}
+        const doc=await db.collection('platform_audit_logs').doc(cursor).get();
+        if(!doc.exists){res.sendStatus(400);return;}
+        query=query.startAfter(doc);
+      }
+      const page=await query.get();
+      const entries=page.docs.slice(0,25).map(d=>{const v=d.data();return {id:d.id,hotelId:v.hotelId,action:v.action,actorUid:v.actorUid,reason:v.reason,authorizationReference:v.authorizationReference,createdAt:v.createdAt?.toDate?.()?.toISOString()||null};});
+      res.json({entries,nextCursor:page.size>25?entries[entries.length-1].id:null});
+    }catch{res.status(503).json({error:'Audit history unavailable.'});}
+  });
+
+  // Manual pilot grants are bounded, audited, and never override Stripe-managed subscriptions.
+  app.post('/api/platform/pilot-access',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
+    res.setHeader('Cache-Control','no-store');
+    const uid=(process.env.RENTRACK_PLATFORM_OWNER_UID||'').trim(),actor=req.authUser;
+    if(process.env.RENTRACK_PLATFORM_PILOT_ENABLED!=='true'||!uid||!adminApp||firestoreDatabaseId==='(default)'){res.status(503).json({error:'Pilot administration is not enabled.'});return;}
+    if(!actor||actor.uid!==uid||actor.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
+    if(!checkRateLimit('platform-pilot:'+uid,5,60000)){res.sendStatus(429);return;}
+    const {hotelId,confirmation,action,days,reason,authorizationReference}=req.body||{};
+    if(typeof hotelId!=='string'||!VALID_ID_REGEX.test(hotelId)||confirmation!==hotelId||!['grant','revoke'].includes(action)||(action==='grant'&&(!Number.isInteger(days)||days<1||days>90))||typeof reason!=='string'||reason.trim().length<10||reason.length>500||typeof authorizationReference!=='string'||authorizationReference.trim().length<5||authorizationReference.length>200){res.status(400).json({error:'Complete the pilot access form and confirm property ID.'});return;}
+    try{
+      const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
+      if(verified.uid!==uid||!verified.email_verified||verified.email?.toLowerCase()!=='jumi@teamain.org'||!verified.firebase?.sign_in_second_factor||Date.now()/1000-verified.auth_time>300){res.status(403).json({error:'Recent MFA sign-in required.'});return;}
+      const db=getFirestore(adminApp,firestoreDatabaseId),hotel=db.collection('hotels').doc(hotelId),grant=hotel.collection('billing').doc('access'),audit=db.collection('platform_audit_logs').doc();
+      await db.runTransaction(async tx=>{
+        const [h,g]=await Promise.all([tx.get(hotel),tx.get(grant)]);
+        if(!h.exists||h.data()?.isDemo!==false)throw Error('Live property required');
+        const old=g.data();
+        if(old&&old.source!=='manual_pilot')throw Error('Existing non-pilot entitlement');
+        if(action==='revoke'&&!old)throw Error('No pilot grant');
+        const until=Timestamp.fromMillis(action==='grant'?Date.now()+days*86400000:Date.now());
+        tx.set(grant,{status:action==='grant'?'pilot':'inactive',source:'manual_pilot',validUntil:until,updatedAt:FieldValue.serverTimestamp()});
+        tx.create(audit,{id:audit.id,hotelId,action:action==='grant'?'pilot_granted':'pilot_revoked',actorUid:uid,reason:reason.trim(),authorizationReference:authorizationReference.trim(),createdAt:FieldValue.serverTimestamp(),previousStatus:old?.status||null,validUntil:until});
+      });
+      res.json({completed:true});
+    }catch{res.status(409).json({error:'Pilot change not completed. Verify property and existing entitlement.'});}
+  });
+
   // Explicit owner-only binding of an existing test subscription to a fictional demo property.
   app.post('/api/billing/test-bind',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
     const config=testCheckoutConfig(process.env), user=req.authUser;
