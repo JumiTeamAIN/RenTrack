@@ -314,6 +314,10 @@ export interface GuestClaimReport {
   suspectedLocation?: string;
   additionalCharacteristics?: string;
   claimStatus: GuestClaimStatus;
+  closureReason?: string;
+  closedByUid?: string;
+  closedByName?: string;
+  closedAt?: unknown;
   linkedItemId?: string;
   createdByUid: string;
   createdByName: string;

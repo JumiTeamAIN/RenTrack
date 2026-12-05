@@ -26,6 +26,7 @@ import {
   createGuestClaimReport,
   createLostFoundItem,
   linkClaimToFoundItem,
+  closeGuestClaim,
   releaseLostFoundItem,
   transferLostFoundLocation,
 } from '../lib/hotelService';
@@ -129,6 +130,12 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
   // Guest Claim modal
   const [claimOpen, setClaimOpen] = useState(false);
   const [reviewClaimId, setReviewClaimId] = useState<string | null>(null);
+  const [claimHistory, setClaimHistory] = useState(false);
+  const [closureReason, setClosureReason] = useState('');
+  const [closureBusy, setClosureBusy] = useState(false);
+  const [closureError, setClosureError] = useState('');
+  const activeClaims = claims.filter(c => !['Closed', 'Resolved'].includes(c.claimStatus));
+  const visibleClaims = claimHistory ? claims.filter(c => ['Closed', 'Resolved'].includes(c.claimStatus)) : activeClaims;
   const reviewClaim = claims.find(c => c.id === reviewClaimId);
   const claimMatches = useMemo(() => reviewClaim ? rankClaimMatches(reviewClaim, items, hotel.id) : [], [reviewClaim, items, hotel.id]);
   const [guestName, setGuestName] = useState('');
@@ -554,7 +561,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
               subTab === 'claims' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
             }`}
           >
-            Guest Claim Reports ({claims.length})
+            Guest Claim Reports ({activeClaims.length})
           </button>
         </div>
 
@@ -751,13 +758,14 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
       ) : (
         /* Guest Claim Reports Tab */
         <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-          {claims.length === 0 ? (
+          <div className="p-4 flex gap-2 border-b"><button type="button" aria-pressed={!claimHistory} onClick={() => setClaimHistory(false)} className={`px-3 py-2 rounded-lg border text-sm ${!claimHistory ? 'bg-teal-50' : ''}`}>Active ({activeClaims.length})</button><button type="button" aria-pressed={claimHistory} onClick={() => setClaimHistory(true)} className={`px-3 py-2 rounded-lg border text-sm ${claimHistory ? 'bg-teal-50' : ''}`}>History ({claims.length-activeClaims.length})</button></div>
+          {visibleClaims.length === 0 ? (
             <div className="p-10 text-center text-sm text-slate-500">
-              No guest missing item reports logged yet.
+              No claims in this view.
             </div>
           ) : (
             <div className="divide-y divide-slate-100">
-              {claims.map((claim) => {
+              {visibleClaims.map((claim) => {
                 const linkedItem = items.find((i) => i.id === claim.linkedItemId && i.hotelId === hotel.id);
                 const matches = rankClaimMatches(claim, items, hotel.id);
                 return (
@@ -789,7 +797,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                         {claim.claimStatus}
                       </span>
                       {matches.length > 0 && <span className="text-xs text-amber-800 font-semibold">{matches.length} possible match{matches.length === 1 ? '' : 'es'}</span>}
-                      <button type="button" onClick={() => setReviewClaimId(claim.id)} className="px-3 py-2 rounded-lg border border-teal-300 text-sm font-semibold text-teal-800 min-h-[44px] hover:bg-teal-50">Review Claim</button>
+                      <button type="button" onClick={() => {setClosureReason(''); setClosureError(''); setReviewClaimId(claim.id);}} className="px-3 py-2 rounded-lg border border-teal-300 text-sm font-semibold text-teal-800 min-h-[44px] hover:bg-teal-50">{['Closed','Resolved'].includes(claim.claimStatus) ? 'View history' : 'Review Claim'}</button>
                       {linkedItem && (
                         <button
                           type="button"
@@ -824,6 +832,23 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                 <p><strong>Contact:</strong> {reviewClaim.contactInfo}</p>
                 <p><strong>Logged by:</strong> {reviewClaim.createdByName}</p>
               </div>
+              {reviewClaim.claimStatus === 'Closed' && <div className="rounded-xl border p-4 text-sm space-y-2"><p><strong>Closed by:</strong> {reviewClaim.closedByName || 'Not recorded'}</p><p><strong>Closed at:</strong> {formatShortDateTime(reviewClaim.closedAt)}</p><p><strong>Reason:</strong> {reviewClaim.closureReason || 'Not recorded'}</p></div>}
+              {!reviewClaim.linkedItemId && ['Open','Potential Match'].includes(reviewClaim.claimStatus) && (
+                <form className="rounded-xl border border-slate-200 p-4 space-y-3" onSubmit={async e => {
+                  e.preventDefault();
+                  if (closureBusy || !closureReason.trim()) return;
+                  setClosureBusy(true); setClosureError('');
+                  try { await closeGuestClaim({hotelId: hotel.id, claim: reviewClaim, reason: closureReason, actor: employee}); setReviewClaimId(null); }
+                  catch (err) { setClosureError(getFriendlyErrorMessage(err,'Unable to close claim.')); }
+                  finally {setClosureBusy(false);}
+                }}>
+                  <h3 className="font-semibold">Close claim without a match</h3>
+                  <p className="text-xs text-slate-600">Use if the item was not located, the guest withdrew the claim, or the report was entered in error. History is preserved.</p>
+                  <label className="block text-sm">Closure reason (required)<textarea required maxLength={400} value={closureReason} onChange={e => setClosureReason(e.target.value)} className="block w-full border rounded-lg p-2 mt-1" /></label>
+                  {closureError && <p role="alert" className="text-sm text-red-700">{closureError}</p>}
+                  <button type="submit" disabled={closureBusy || !closureReason.trim()} className="w-full rounded-lg bg-teal-700 text-white p-3 disabled:opacity-50">{closureBusy ? 'Closing...' : 'Close claim'}</button>
+                </form>
+              )}
               {canReviewClaim(reviewClaim) ? (
                 <div className="space-y-3">
                   <h3 className="font-bold text-slate-900">Possible inventory matches ({claimMatches.length})</h3>

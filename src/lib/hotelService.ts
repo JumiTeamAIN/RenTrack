@@ -916,6 +916,20 @@ export async function createGuestClaimReport(params: {
   }
 }
 
+export async function closeGuestClaim(params: {hotelId: string; claim: GuestClaimReport; reason: string; actor: EmployeeRecord}): Promise<void> {
+  const reason = clampStr(params.reason.trim(), 400);
+  if (!reason) throw new Error('Closure reason is required.');
+  const ref = doc(db, 'hotels', params.hotelId, 'guest_claims', params.claim.id);
+  const audit = buildAuditLogEntry({hotelId: params.hotelId, entityType: 'guest_claim', entityId: params.claim.id, action: 'claim_closed', actor: params.actor, summary: 'Closed guest claim: ' + reason.slice(0, 200)});
+  await runTransaction(db, async tx => {
+    const snap = await tx.get(ref);
+    const claim = snap.data();
+    if (!claim || claim.linkedItemId || !['Open', 'Potential Match'].includes(claim.claimStatus)) throw new Error('Only unmatched open claims can be closed.');
+    tx.update(ref, {claimStatus: 'Closed', closureReason: reason, closedByUid: params.actor.uid, closedByName: clampStr(params.actor.displayName, 120), closedAt: serverTimestamp(), updatedAt: serverTimestamp()});
+    tx.set(doc(db, 'hotels', params.hotelId, 'audit_logs', audit.id), audit.data);
+  });
+}
+
 export async function linkClaimToFoundItem(params: {
   hotelId: string;
   claim: GuestClaimReport;
