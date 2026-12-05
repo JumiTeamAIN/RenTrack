@@ -105,16 +105,16 @@ service cloud.firestore {
         && get(hotelPath(hotelId)).data.ownerUid == request.auth.uid;
     }
 
+    // Bootstrap only through a trusted Admin SDK / console record; no email-only privilege.
     function isPlatformOwner() {
+      let owner = /databases/$(database)/documents/platform_owners/$(request.auth.uid);
       return isEmailVerified()
-        && (
-          request.auth.token.email.lower() == 'jumi@teamain.org'
-          || (
-            exists(/databases/$(database)/documents/platform_owners/$(request.auth.uid))
-            && get(/databases/$(database)/documents/platform_owners/$(request.auth.uid)).data.status == 'active'
-            && get(/databases/$(database)/documents/platform_owners/$(request.auth.uid)).data.role == 'platform_owner'
-          )
-        );
+        && request.auth.token.email.lower() == 'jumi@teamain.org'
+        && exists(owner)
+        && get(owner).data.uid == request.auth.uid
+        && get(owner).data.email == 'jumi@teamain.org'
+        && get(owner).data.status == 'active'
+        && get(owner).data.role == 'platform_owner';
     }
 
     // Pre-billing launch: fail closed and require explicit approval for every new live property.
@@ -736,11 +736,11 @@ service cloud.firestore {
         ])
         && data.id == 'onboarding'
         && data.liveOnboardingEnabled is bool
-        && data.requireAdminApprovalForNewHotels is bool
+        && data.requireAdminApprovalForNewHotels == true
         && data.allowedAdminEmails is list
         && data.allowedAdminEmails.size() <= 50
         && (data.allowedAdminEmails.size() == 0 || data.allowedAdminEmails[0] is string)
-        && data.subscriptionBillingActive is bool
+        && data.subscriptionBillingActive == false
         && data.defaultTrialDays is int
         && data.defaultTrialDays >= 1
         && data.defaultTrialDays <= 365
@@ -1313,20 +1313,7 @@ service cloud.firestore {
       allow list: if isEmailVerified()
         && isPlatformOwner()
         && resource.data.role == 'platform_owner';
-      allow create: if isPlatformOwner()
-        && isValidId(ownerUid)
-        && isValidPlatformOwner(incoming(), ownerUid)
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-      allow update: if isPlatformOwner()
-        && isValidId(ownerUid)
-        && isValidPlatformOwner(incoming(), ownerUid)
-        && incoming().uid == existing().uid
-        && incoming().email == existing().email
-        && incoming().role == existing().role
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'status', 'grantedByUid', 'updatedAt']);
+      allow create, update: if false;
       allow delete: if false;
     }
   }
