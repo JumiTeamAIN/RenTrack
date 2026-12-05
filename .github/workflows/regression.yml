@@ -21,4 +21,5 @@ jobs:
       - run: npm install --no-audit --no-fund
       - run: npm run lint
       - run: npm run build
+      - run: npx tsx --test tests/dashboard-filters.test.ts
       - run: npx --yes firebase-tools emulators:exec --config firebase.regression.json --project demo-rentrack-regression --only firestore "node --test tests/*.rules.test.mjs"

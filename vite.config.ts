@@ -1,6 +1,7 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
+import { execFileSync } from 'node:child_process';
 import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
@@ -9,6 +10,14 @@ import { RELEASE_ID } from './src/lib/releaseInfo';
 
 export default defineConfig(({ command }) => {
   const buildId = command === 'build' ? sourceBuildId(__dirname) : '';
+  let gitCommit: string | null = null;
+  if (command === 'build') {
+    try {
+      const commit = execFileSync('git', ['rev-parse', 'HEAD'], {cwd: __dirname, encoding: 'utf8', stdio: ['ignore','pipe','ignore']}).trim();
+      const dirty = execFileSync('git', ['status', '--porcelain', '--untracked-files=no'], {cwd: __dirname, encoding: 'utf8', stdio: ['ignore','pipe','ignore']}).trim();
+      if (!dirty && /^[a-f0-9]{40}$/.test(commit)) gitCommit = commit;
+    } catch { /* AI Studio may not provide Git metadata; never invent provenance */ }
+  }
   return {
     define: { __RENTRACK_BUILD_ID__: JSON.stringify(buildId) },
     plugins: [
@@ -16,7 +25,7 @@ export default defineConfig(({ command }) => {
         name: 'rentrack-build-manifest',
         apply: 'build',
         generateBundle() {
-          this.emitFile({type: 'asset', fileName: 'release-build.json', source: JSON.stringify({releaseId: RELEASE_ID, buildId})});
+          this.emitFile({type: 'asset', fileName: 'release-build.json', source: JSON.stringify({releaseId: RELEASE_ID, buildId, gitCommit})});
         },
       },
       react(),

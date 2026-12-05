@@ -43,6 +43,7 @@ export function DeploymentStatus() {
       <p role="status" className={state === 'mismatch' || state === 'legacy' ? 'font-semibold text-amber-800' : ''}>{busy ? 'Checking deployment…' : status}</p>
       <p>Browser build: {localBuild || 'Unavailable'} · Backend release: {typeof health?.releaseId === 'string' ? health.releaseId : 'Unavailable'}</p>
       <p>Served frontend build: {readBuildId(health?.frontendBuildId) || 'Unavailable'} · Runtime revision: {typeof health?.runtimeRevision === 'string' ? health.runtimeRevision : 'Unavailable'}</p>
+      <p>Build checkout commit: {typeof health?.buildGitCommit === 'string' && /^[a-f0-9]{40}$/.test(health.buildGitCommit) ? health.buildGitCommit : 'Unavailable (not provided by build environment)'}</p>
       <p>Permanent photo storage: {health?.durableMediaConfigured === true ? 'Configured (upload verification required)' : health?.durableMediaConfigured === false ? 'Not configured' : 'Unknown'}</p>
     </section>
   );

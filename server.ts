@@ -361,6 +361,25 @@ async function authorizeMediaMember(req: AuthenticatedRequest, res: Response, ho
 async function createApp() {
   const app = express();
   app.disable('x-powered-by');
+  // Correlate AI request outcomes without logging guest data, bodies or credentials.
+  app.use('/api/ai', (req, res, next) => {
+    const endpoint = req.path;
+    const requestId = crypto.randomUUID();
+    const started = Date.now();
+    res.setHeader('X-RenTrack-Request-Id', requestId);
+    let reported = false;
+    const report = (outcome: string) => {
+      if (reported) return;
+      reported = true;
+      console.info('[RenTrack AI request]', JSON.stringify({
+        requestId, endpoint, outcome, status: res.statusCode,
+        elapsedMs: Date.now() - started, revision: process.env.K_REVISION || null,
+      }));
+    };
+    res.once('finish', () => report('finished'));
+    res.once('close', () => report(res.writableFinished ? 'finished' : 'disconnected'));
+    next();
+  });
   app.use(express.json({ limit: '8mb' }));
 
   // Basic security headers
@@ -371,6 +390,13 @@ async function createApp() {
   });
 
   // Public health endpoint (non-sensitive status only)
+  function servedManifestCommit(): string | null {
+    if (process.env.NODE_ENV !== 'production') return null;
+    try {
+      const manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'dist', 'release-build.json'), 'utf8'));
+      return manifest.releaseId === RELEASE_ID && typeof manifest.gitCommit === 'string' && /^[a-f0-9]{40}$/.test(manifest.gitCommit) ? manifest.gitCommit : null;
+    } catch { return null; }
+  }
   function servedFrontendBuildId(): string | null {
     if (process.env.NODE_ENV !== 'production') return null;
     try {
@@ -385,6 +411,7 @@ async function createApp() {
     res.json({
       releaseId: RELEASE_ID,
       frontendBuildId: servedFrontendBuildId(),
+      buildGitCommit: servedManifestCommit(),
       runtimeRevision: /^[a-zA-Z0-9_-]{1,128}$/.test(revision) ? revision : null,
       status: 'ok',
       service: 'RenTrack by Team AIN',
