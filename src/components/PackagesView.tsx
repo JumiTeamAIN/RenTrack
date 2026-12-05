@@ -1082,7 +1082,7 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
               <div className="flex flex-wrap gap-1 p-1 bg-slate-100 rounded-lg">
                 <button
                   type="button"
-                  onClick={() => setDrawerMode('view')}
+                  onClick={() => { if (!actionBusy) { setActionError(null); setDrawerMode('view'); } }}
                   className={`px-3 py-1.5 rounded-md text-xs font-medium min-h-[36px] ${
                     drawerMode === 'view' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
                   }`}
@@ -1093,7 +1093,7 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
                   <>
                     <button
                       type="button"
-                      onClick={() => setDrawerMode('release')}
+                      onClick={() => { if (!actionBusy) { setActionError(null); setDrawerMode('release'); } }}
                       className={`px-3 py-1.5 rounded-md text-xs font-medium min-h-[36px] ${
                         drawerMode === 'release'
                           ? 'bg-teal-600 text-white shadow-sm'
@@ -1104,7 +1104,7 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setDrawerMode('transfer')}
+                      onClick={() => { if (!actionBusy) { setActionError(null); setDrawerMode('transfer'); } }}
                       className={`px-3 py-1.5 rounded-md text-xs font-medium min-h-[36px] ${
                         drawerMode === 'transfer'
                           ? 'bg-white text-slate-900 shadow-sm'
@@ -1116,12 +1116,12 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
                   </>
                 )}
                 {!isTerminal(selectedPkg.status) && (
-                  <button type="button" onClick={() => setDrawerMode('disposition')} className="px-3 py-1.5 rounded-md text-xs font-medium min-h-[36px] text-amber-800">Record disposition</button>
+                  <button type="button" onClick={() => { if (!actionBusy) { setActionError(null); setDrawerMode('disposition'); } }} className="px-3 py-1.5 rounded-md text-xs font-medium min-h-[36px] text-amber-800">Record disposition</button>
                 )}
                 {canManageOrCorrect && (
                   <button
                     type="button"
-                    onClick={() => setDrawerMode('correct')}
+                    onClick={() => { if (!actionBusy) { setActionError(null); setDrawerMode('correct'); } }}
                     className={`px-3 py-1.5 rounded-md text-xs font-medium min-h-[36px] ${
                       drawerMode === 'correct'
                         ? 'bg-white text-slate-900 shadow-sm'
