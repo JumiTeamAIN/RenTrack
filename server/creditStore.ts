@@ -10,6 +10,24 @@ export function creditStore(db:Firestore,hotelId:string){
  const records=hotel.collection('credit_operations');
  const getState=(data:unknown,plan:Plan,month:string)=>advanceMonth(data?data as CreditState:newCreditState(plan,month),month);
  return {
+  async reserveAuthorizedOperation(id:string,uid:string,now=new Date()){
+   const op=records.doc(validId(id)),month=utcMonth(now);
+   const employee=hotel.collection('employees').doc(validId(uid));
+   // Only platform-managed plan configuration can grant a paid allowance.
+   const policy=hotel.collection('credit_accounts').doc('policy');
+   return db.runTransaction(async tx=>{
+    const [h,b,o,e,p]=await Promise.all([tx.get(hotel),tx.get(balance),tx.get(op),tx.get(employee),tx.get(policy)]);
+    if(!h.exists||h.data()?.isDemo!==false||e.data()?.status!=='active'||!['hotel_admin','manager','associate'].includes(e.data()?.role))throw Error('Property access required');
+    if(o.exists)throw Error('Operation already exists');
+    const plan=p.exists?p.data()?.plan:'essential';
+    if(plan!=='essential'&&plan!=='professional')throw Error('Invalid plan');
+    const current=getState(b.data(),plan,month);
+    if(current.plan!==plan)throw Error('Plan migration required');
+    const result=reserve(current);
+    tx.set(balance,result.state);tx.create(op,{kind:'reservation',...result.reservation,createdAtMs:now.getTime()});
+    return result;
+   });
+  },
   async reserveOperation(id:string,plan:Plan,quantity=1,now=new Date()){
    const op=records.doc(validId(id)),month=utcMonth(now);
    return db.runTransaction(async tx=>{
@@ -30,7 +48,7 @@ export function creditStore(db:Firestore,hotelId:string){
     if(!h.exists||h.data()?.isDemo!==false||!b.exists||o.data()?.kind!=='reservation')throw Error('Reservation unavailable');
     const current=advanceMonth(b.data() as CreditState,month);
     const result=settle(current,o.data() as Reservation,success);
-    tx.set(balance,result.state);tx.set(op,{kind:'reservation',...result.reservation});
+    tx.set(balance,result.state);tx.update(op,result.reservation);
     return result;
    });
   },
