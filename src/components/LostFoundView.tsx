@@ -1618,6 +1618,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                     e.preventDefault();
                     const claim = claims.find((c) => c.id === selectedClaimIdToLink);
                     if (!claim || !canReviewClaim(claim) || claim.hotelId !== hotel.id || !isAvailableClaimItem(selectedItem, hotel.id) || drawerBusy) return;
+                    if (!window.confirm('Confirm that you have independently verified this guest’s ownership of the item.')) return;
                     setDrawerError(null);
                     setDrawerBusy(true);
                     linkClaimToFoundItem({
