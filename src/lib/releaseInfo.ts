@@ -1,6 +1,6 @@
 // Bump this checked-in release marker for each future production release.
 // This is a release label, not a Git commit SHA or proof of deployment.
-export const RELEASE_ID = 'rentrack-qa-cycle-2-20261205';
+export const RELEASE_ID = 'rentrack-qa-cycle-3-20261205';
 export const BUILD_ID_PATTERN = /^[a-f0-9]{16}$/;
 export function readBuildId(value: unknown): string | null {
   return typeof value === 'string' && BUILD_ID_PATTERN.test(value) ? value : null;
