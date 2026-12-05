@@ -10,6 +10,7 @@ export type DeploymentHealth = {
   frontendBuildId?: unknown;
   durableMediaConfigured?: unknown;
   runtimeRevision?: unknown;
+  buildGitCommit?: unknown;
 };
 export function compareDeployment(health: DeploymentHealth | null, localRelease: string, localBuild: string | null) {
   if (!health) return 'unreachable';
