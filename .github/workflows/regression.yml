@@ -21,6 +21,8 @@ jobs:
       - run: npm install --no-audit --no-fund
       - run: npm run lint
       - run: npm run build
+      - run: node --test tests/browser-recovery.test.mjs
+      - run: npx tsx --test tests/static-fallback.test.ts
       - run: node --test tests/platform-diagnostics.test.mjs
       - run: node --test tests/platform-audit-pilot.test.mjs
       - run: node --test tests/platform-recovery.test.mjs
