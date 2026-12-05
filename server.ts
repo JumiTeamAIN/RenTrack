@@ -505,6 +505,13 @@ async function createApp() {
     catch{res.status(502).json({error:'Test checkout unavailable. Verify sandbox configuration.'});}
   });
 
+  // Match Firestore governance to the server-pinned UID; revoking the owner record disables platform APIs.
+  async function hasTrustedPlatformOwner(uid:string):Promise<boolean>{
+    if(!adminApp || firestoreDatabaseId==='(default)' || uid!==(process.env.RENTRACK_PLATFORM_OWNER_UID||'').trim())return false;
+    const record=(await getFirestore(adminApp,firestoreDatabaseId).collection('platform_owners').doc(uid).get()).data();
+    return record?.uid===uid && record?.email==='jumi@teamain.org' && record?.status==='active' && record?.role==='platform_owner';
+  }
+
   // Platform support directory: never return operational guest records or credentials.
   app.get('/api/platform/properties',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
     res.setHeader('Cache-Control','no-store');
@@ -518,6 +525,7 @@ async function createApp() {
     try{
       // Require a fresh, non-revoked identity token for cross-property support access.
       const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
+      if(!(await hasTrustedPlatformOwner(verified.uid))){res.sendStatus(403);return;}
       if(verified.uid!==ownerUid || !verified.email_verified || verified.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
       const db=getFirestore(adminApp,firestoreDatabaseId);
       let query=db.collection('hotels').orderBy('__name__').limit(26);
@@ -551,6 +559,7 @@ async function createApp() {
     if(typeof hotelId!=='string'||!VALID_ID_REGEX.test(hotelId)||confirmation!==hotelId||typeof targetEmail!=='string'||targetEmail.length>254||!/^\S+@\S+\.\S+$/.test(targetEmail)||typeof expectedOwnerEmail!=='string'||expectedOwnerEmail.length>254||!['transfer','restore'].includes(action)||!['deactivate','manager','associate','keep'].includes(previousAccess)||typeof reason!=='string'||reason.trim().length<10||reason.length>500||typeof authorizationReference!=='string'||authorizationReference.trim().length<5||authorizationReference.length>200){res.status(400).json({error:'Complete all recovery fields and confirm the property ID.'});return;}
     try{
       const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
+      if(!(await hasTrustedPlatformOwner(verified.uid))){res.sendStatus(403);return;}
       if(verified.uid!==ownerUid||!verified.email_verified||verified.email?.toLowerCase()!=='jumi@teamain.org'||!verified.firebase?.sign_in_second_factor||Date.now()/1000-verified.auth_time>300){res.status(403).json({error:'Sign in again using multifactor authentication before recovery.'});return;}
       const target=await getAuth(adminApp).getUserByEmail(targetEmail.trim().toLowerCase());
       if(target.disabled||!target.emailVerified||!target.email||!VALID_ID_REGEX.test(target.uid)){res.status(400).json({error:'Replacement administrator must have an enabled, verified RenTrack account.'});return;}
@@ -591,6 +600,7 @@ async function createApp() {
     if(!checkRateLimit('platform-audit:'+uid,20,60000)){res.sendStatus(429);return;}
     try{
       const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
+      if(!(await hasTrustedPlatformOwner(verified.uid))){res.sendStatus(403);return;}
       if(verified.uid!==uid||!verified.email_verified||verified.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
       const db=getFirestore(adminApp,firestoreDatabaseId),cursor=req.query.cursor;
       let query=db.collection('platform_audit_logs').orderBy('createdAt','desc').orderBy('__name__','desc').limit(26);
@@ -617,6 +627,7 @@ async function createApp() {
     if(typeof hotelId!=='string'||!VALID_ID_REGEX.test(hotelId)||confirmation!==hotelId||!['grant','revoke'].includes(action)||(action==='grant'&&(!Number.isInteger(days)||days<1||days>90))||typeof reason!=='string'||reason.trim().length<10||reason.length>500||typeof authorizationReference!=='string'||authorizationReference.trim().length<5||authorizationReference.length>200){res.status(400).json({error:'Complete the pilot access form and confirm property ID.'});return;}
     try{
       const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
+      if(!(await hasTrustedPlatformOwner(verified.uid))){res.sendStatus(403);return;}
       if(verified.uid!==uid||!verified.email_verified||verified.email?.toLowerCase()!=='jumi@teamain.org'||!verified.firebase?.sign_in_second_factor||Date.now()/1000-verified.auth_time>300){res.status(403).json({error:'Recent MFA sign-in required.'});return;}
       const db=getFirestore(adminApp,firestoreDatabaseId),hotel=db.collection('hotels').doc(hotelId),grant=hotel.collection('billing').doc('access'),audit=db.collection('platform_audit_logs').doc();
       await db.runTransaction(async tx=>{
