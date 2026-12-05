@@ -923,9 +923,8 @@ service cloud.firestore {
           && isValidId(packageId)
           && isActiveEmployee(hotelId)
           && ((incoming().status in ['Returned to Sender', 'Disposed', 'Donated'] && incoming().status != existing().status)
-              ? (isManagerOrAdmin(hotelId)
+              ? (existing().id == packageId && existing().hotelId == hotelId
                 && !(existing().status in ['Collected', 'Returned to Sender', 'Disposed', 'Donated'])
-                && isValidPackage(incoming(), hotelId, packageId)
                 && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'dispositionApprovedByUid', 'dispositionApprovedByName', 'dispositionApprovedAt', 'dispositionReason', 'updatedAt'])
                 && incoming().dispositionApprovedByUid == request.auth.uid
                 && incoming().dispositionApprovedAt == request.time
@@ -990,7 +989,19 @@ service cloud.firestore {
         allow update: if isValidId(hotelId)
           && isValidId(itemId)
           && isActiveEmployee(hotelId)
-          && (((incoming().status in ['Claimed', 'Shipped']) && incoming().status != existing().status
+          && ((incoming().status in ['Donated', 'Disposed'] && incoming().status != existing().status)
+            ? (existing().id == itemId && existing().hotelId == hotelId
+              && !(existing().status in ['Claimed', 'Shipped', 'Donated', 'Disposed'])
+              && (!existing().isSensitive || isManagerOrAdmin(hotelId))
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'dispositionApprovedByUid', 'dispositionApprovedByName', 'dispositionApprovedAt', 'dispositionReason', 'dispositionMethod', 'updatedAt'])
+              && incoming().dispositionApprovedByUid == request.auth.uid
+              && incoming().dispositionApprovedAt == request.time && incoming().updatedAt == request.time
+              && isStringBounded(incoming().dispositionApprovedByName, 1, 120)
+              && isStringBounded(incoming().dispositionReason, 1, 400)
+              && isStringBounded(incoming().dispositionMethod, 1, 100))
+            : (!incoming().diff(existing()).affectedKeys().hasAny(['dispositionApprovedByUid', 'dispositionApprovedByName', 'dispositionApprovedAt', 'dispositionReason', 'dispositionMethod'])
+              && (!(existing().status in ['Donated', 'Disposed']) || incoming().status == existing().status)
+              && (((incoming().status in ['Claimed', 'Shipped']) && incoming().status != existing().status
               || incoming().diff(existing()).affectedKeys().hasAny(['releasedByUid', 'releasedByName', 'releasedToName', 'releaseVerificationMethod', 'releaseMethod', 'releaseSignatureData', 'releasedAt']))
             ? validLostFoundRelease(incoming(), existing(), hotelId, itemId)
             : (incoming().diff(existing()).affectedKeys().hasAny(['mediaRefs'])
@@ -1035,7 +1046,7 @@ service cloud.firestore {
               )
             )
           )
-            ))));
+            ))))));
 
         allow delete: if isValidId(hotelId) && isValidId(itemId) && isDemoOwner(hotelId);
       }
