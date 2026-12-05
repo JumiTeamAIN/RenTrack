@@ -3,7 +3,7 @@ import { before, after, beforeEach, test } from 'node:test';
 import { initializeApp as initAdmin, deleteApp as deleteAdmin } from 'firebase-admin/app';
 import { getFirestore as getAdminDb } from 'firebase-admin/firestore';
 import { initializeApp, deleteApp } from 'firebase/app';
-import { connectFirestoreEmulator, getFirestore, doc, updateDoc, serverTimestamp, writeBatch, terminate } from 'firebase/firestore';
+import { connectFirestoreEmulator, getFirestore, doc, updateDoc, deleteField, serverTimestamp, writeBatch, terminate } from 'firebase/firestore';
 const projectId='demo-rentrack-regression';
 const emulator=process.env.FIRESTORE_EMULATOR_HOST;
 if (!emulator || !/^(127\.0\.0\.1|localhost):\d+$/.test(emulator)) throw new Error('Local emulator required');
@@ -61,3 +61,24 @@ for (const [label,role,allowed,flags] of [
  else {await denied(batch.commit());assert.equal((await adminDb.doc('hotels/'+id+'/packages/'+pkg).get()).data().roomNumber,undefined);assert.equal((await adminDb.doc('hotels/'+id+'/audit_logs/'+auditId).get()).exists,false);}
 });
 test('undocumented room correction denied',async()=>denied(updateDoc(ref(dbFor('admin')),{roomNumber:'218',updatedAt:serverTimestamp()})));
+
+for (const [label,role,mode,allowed,omitAudit,omitItem] of [
+ ['manager reopen','manager','reopen',true,false,false],
+ ['associate reopen','associate','reopen',false,false,false],
+ ['reopen without audit','admin','reopen',false,true,false],
+ ['manager unlink','manager','unlink',true,false,false],
+ ['associate unlink','associate','unlink',false,false,false],
+ ['unlink without item','admin','unlink',false,false,true],
+ ['unlink without audit','admin','unlink',false,true,false],
+]) test('claim lifecycle '+label,async()=>{
+ const id='claim_lifecycle', item='item_lifecycle', audit='life_'+label.replaceAll(' ','_');
+ const base={id,hotelId:hotel,guestName:'QA Guest',contactInfo:'555-0100',itemDescription:'QA case',approximateDateLost:'2026-12-05',createdByUid:'admin',createdByName:'Admin',createdAt:new Date(),updatedAt:new Date()};
+ await adminDb.doc('hotels/'+hotel+'/guest_claims/'+id).set({...base,...(mode==='reopen'?{claimStatus:'Closed',closureReason:'Guest found item',closedByUid:'admin',closedByName:'Admin',closedAt:new Date()}:{claimStatus:'Matched',linkedItemId:item})});
+ if(mode==='unlink')await adminDb.doc('hotels/'+hotel+'/lost_found/'+item).set({id:item,hotelId:hotel,status:'Claim Pending',linkedClaimId:id});
+ const db=dbFor(role), batch=writeBatch(db);
+ batch.update(doc(db,'hotels',hotel,'guest_claims',id),{claimStatus:'Open',linkedItemId:deleteField(),closureReason:deleteField(),closedByUid:deleteField(),closedByName:deleteField(),closedAt:deleteField(),lifecycleAuditId:audit,updatedAt:serverTimestamp()});
+ if(mode==='unlink'&&!omitItem)batch.update(doc(db,'hotels',hotel,'lost_found',item),{status:'Unclaimed',linkedClaimId:deleteField(),updatedAt:serverTimestamp()});
+ if(!omitAudit)batch.set(doc(db,'hotels',hotel,'audit_logs',audit),{id:audit,hotelId:hotel,entityType:'guest_claim',entityId:id,action:mode==='reopen'?'claim_reopened':'claim_unlinked',actorUid:role,actorName:role,actorRole:role==='admin'?'hotel_admin':role,actorDepartment:'Front Desk',summary:'Documented reason',createdAt:serverTimestamp()});
+ if(allowed){await batch.commit();assert.equal((await adminDb.doc('hotels/'+hotel+'/guest_claims/'+id).get()).data().claimStatus,'Open');if(mode==='unlink')assert.equal((await adminDb.doc('hotels/'+hotel+'/lost_found/'+item).get()).data().linkedClaimId,undefined);}
+ else await denied(batch.commit());
+});
