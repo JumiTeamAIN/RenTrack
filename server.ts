@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import {normalizeUsage,parseRates,estimateUsd,type CostObservation} from './server/aiCost.ts';
 import {creditStore} from './server/creditStore.ts';
 import {meteredAi,CreditGateError} from './server/meteredAi.ts';
 import {testCheckoutConfig,createTestCheckout} from './server/testCheckout.ts';
@@ -154,11 +155,22 @@ async function runWithDedupe<T>(dedupeKey: string, task: () => Promise<T>): Prom
   return promise;
 }
 
-function runReliableAi<T>(endpoint: string, primary: string, operation: (attempt: AiAttempt) => Promise<T>, catalogCompatibility = false, timeoutMs = 45000) {
+function runReliableAi<T>(hotelId:string, endpoint: string, primary: string, operation: (attempt: AiAttempt) => Promise<T>, catalogCompatibility = false, timeoutMs = 45000) {
+  const operationId=crypto.randomUUID();
   return executeReliableAi({
     primary, fallback: chooseFallback(primary, process.env.RENTRACK_AI_FALLBACK_MODEL, ALLOWED_MODELS),
     catalogCompatibility, operation, primaryTimeoutMs: timeoutMs, totalTimeoutMs: 60000,
-    onAttempt: (event) => console.info('[RenTrack AI attempt]', JSON.stringify({ endpoint, ...event })),
+    onAttempt: (event) => {
+      const {usage:rawUsage,...attempt}=event;
+      console.info('[RenTrack AI attempt]', JSON.stringify({ endpoint, ...attempt }));
+      const usage=normalizeUsage(rawUsage);
+      const version=process.env.RENTRACK_AI_PRICING_VERSION||'';
+      const pricingVersion=/^[A-Za-z0-9_.-]{1,64}$/.test(version)?version:null;
+      const rates=pricingVersion?parseRates(process.env.RENTRACK_AI_TOKEN_RATES_JSON,event.model):null;
+      const observation:CostObservation={event:'RENTRACK_AI_COST',operationId,propertyId:hotelId,endpoint,model:event.model,attempt:event.attempt,outcome:event.outcome,usage,estimatedUsd:estimateUsd(usage,rates),pricingVersion,observedAt:new Date().toISOString()};
+      // No guest content, prompts, responses, tokens used for authentication or employee IDs.
+      console.info(JSON.stringify(observation));
+    },
   });
 }
 
@@ -1150,7 +1162,7 @@ async function createApp() {
 
     try {
       const result = await runWithDedupe(dedupeKey, () =>
-        runCreditMetered(hotelId,uid,'package',typeof idempotencyKey==='string'&&idempotencyKey.length? idempotencyKey.slice(0,80):crypto.randomUUID(),()=>runReliableAi('extract-package', model, async ({model, signal}) => {
+        runCreditMetered(hotelId,uid,'package',typeof idempotencyKey==='string'&&idempotencyKey.length? idempotencyKey.slice(0,80):crypto.randomUUID(),()=>runReliableAi(hotelId,'extract-package', model, async ({model, signal, recordUsage}) => {
           const response: GenerateContentResponse = await ai.models.generateContent({
             model,
             contents: {
@@ -1231,6 +1243,7 @@ async function createApp() {
             },
           });
 
+          recordUsage(response.usageMetadata);
           const rawText = (response.text ?? '{}').trim();
           const parsed = JSON.parse(rawText) as Record<string, unknown>;
           if (!parsed || typeof parsed.recipientName !== 'string' || typeof parsed.trackingNumber !== 'string') throw new Error('AI_INVALID_RESPONSE');
@@ -1354,7 +1367,7 @@ async function createApp() {
 
     try {
       const result = await runWithDedupe(dedupeKey, () =>
-        runCreditMetered(hotelId,uid,'found-item',typeof idempotencyKey==='string'&&idempotencyKey.length?idempotencyKey.slice(0,80):crypto.randomUUID(),()=>runReliableAi('analyze-found-item', model, async ({model, includeTags, signal}) => {
+        runCreditMetered(hotelId,uid,'found-item',typeof idempotencyKey==='string'&&idempotencyKey.length?idempotencyKey.slice(0,80):crypto.randomUUID(),()=>runReliableAi(hotelId,'analyze-found-item', model, async ({model, includeTags, signal, recordUsage}) => {
           const response: GenerateContentResponse = await ai.models.generateContent({
             model,
             contents: {
@@ -1459,6 +1472,7 @@ async function createApp() {
             },
           });
 
+          recordUsage(response.usageMetadata);
           const rawText = (response.text ?? '{}').trim();
           const parsed = JSON.parse(rawText) as Record<string, unknown>;
           if (!parsed || typeof parsed.itemType !== 'string' || !parsed.itemType.trim() || typeof parsed.summary !== 'string' || !parsed.summary.trim()) {
@@ -1592,7 +1606,7 @@ async function createApp() {
     const cleanQuery = query.trim().replace(/[\r\n]/g, ' ');
 
     try {
-      const result = await runCreditMetered(hotelId,uid,'search',crypto.randomUUID(),()=>runReliableAi('search-lost-found', model, async ({model, signal}) => {
+      const result = await runCreditMetered(hotelId,uid,'search',crypto.randomUUID(),()=>runReliableAi(hotelId,'search-lost-found', model, async ({model, signal, recordUsage}) => {
         const response: GenerateContentResponse = await ai.models.generateContent({
           model,
           contents: JSON.stringify({
@@ -1635,6 +1649,7 @@ async function createApp() {
           },
         });
 
+        recordUsage(response.usageMetadata);
         const parsed = JSON.parse((response.text ?? '{}').trim()) as {
           matches?: Array<{ id?: unknown; matchStrength?: unknown; matchReason?: unknown }>;
         };
