@@ -501,13 +501,22 @@ export async function transferPackageLocation(params: {
   }
   batch.update(doc(db, 'hotels', params.hotelId, 'packages', params.pkg.id), updates);
 
+  const moved = params.pkg.storageLocationId !== params.newLocation.id;
+  const changed = params.pkg.status !== params.newStatus;
+  const action = moved ? 'transferred' : changed ? 'status_changed' : 'notes_updated';
+  const summary = [
+    params.pkg.packageCode,
+    moved ? `Moved ${params.pkg.storageLocationName} -> ${params.newLocation.name}` : `Location unchanged: ${params.newLocation.name}`,
+    changed ? `Status: ${params.pkg.status} -> ${params.newStatus}` : `Status: ${params.newStatus}`,
+    params.notes?.trim() ? `Notes: ${params.notes.trim()}` : '',
+  ].filter(Boolean).join(' | ');
   const audit = buildAuditLogEntry({
     hotelId: params.hotelId,
     entityType: 'package',
     entityId: params.pkg.id,
-    action: 'transferred',
+    action,
     actor: params.actor,
-    summary: `Updated ${params.pkg.packageCode}: ${params.pkg.storageLocationName} -> ${params.newLocation.name} (${params.newStatus})`,
+    summary,
   });
   batch.set(doc(db, 'hotels', params.hotelId, 'audit_logs', audit.id), audit.data);
 
@@ -525,6 +534,8 @@ export async function correctPackageRecord(params: {
   reason: string;
   actor: EmployeeRecord;
 }): Promise<void> {
+  const reason = clampStr(params.reason, 200);
+  if (!reason) throw new Error('Correction reason is required.');
   const batch = writeBatch(db);
   const sanitized: Record<string, unknown> = {
     updatedAt: serverTimestamp(),
@@ -542,8 +553,6 @@ export async function correctPackageRecord(params: {
   if (params.updates.status !== undefined) sanitized.status = params.updates.status;
   if (params.updates.notes !== undefined) sanitized.notes = clampStr(params.updates.notes, BLUEPRINT_LIMITS.notesMax);
 
-  batch.update(doc(db, 'hotels', params.hotelId, 'packages', params.pkg.id), sanitized);
-
   const audit = buildAuditLogEntry({
     hotelId: params.hotelId,
     entityType: 'package',
@@ -552,6 +561,8 @@ export async function correctPackageRecord(params: {
     actor: params.actor,
     summary: `Manager/Admin correction on ${params.pkg.packageCode}: ${clampStr(params.reason, 200)}`,
   });
+  sanitized.correctionAuditId = audit.id;
+  batch.update(doc(db, 'hotels', params.hotelId, 'packages', params.pkg.id), sanitized);
   batch.set(doc(db, 'hotels', params.hotelId, 'audit_logs', audit.id), audit.data);
 
   try {
@@ -764,13 +775,22 @@ export async function transferLostFoundLocation(params: {
   }
   batch.update(doc(db, 'hotels', params.hotelId, 'lost_found', params.item.id), updates);
 
+  const moved = params.item.storageLocationId !== params.newLocation.id;
+  const changed = params.item.status !== params.newStatus;
+  const action = moved ? 'transferred' : changed ? 'status_changed' : 'notes_updated';
+  const summary = [
+    params.item.itemCode,
+    moved ? `Moved ${params.item.storageLocationName} -> ${params.newLocation.name}` : `Location unchanged: ${params.newLocation.name}`,
+    changed ? `Status: ${params.item.status} -> ${params.newStatus}` : `Status: ${params.newStatus}`,
+    params.notes?.trim() ? `Notes: ${params.notes.trim()}` : '',
+  ].filter(Boolean).join(' | ');
   const audit = buildAuditLogEntry({
     hotelId: params.hotelId,
     entityType: 'lost_found',
     entityId: params.item.id,
-    action: 'transferred',
+    action,
     actor: params.actor,
-    summary: `Moved ${params.item.itemCode}: ${params.item.storageLocationName} -> ${params.newLocation.name} (${params.newStatus})`,
+    summary,
   });
   batch.set(doc(db, 'hotels', params.hotelId, 'audit_logs', audit.id), audit.data);
 
