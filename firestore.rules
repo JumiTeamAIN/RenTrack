@@ -460,6 +460,49 @@ service cloud.firestore {
 
     // Transfers validate only the changed operational fields, not unrelated intake
     // or historical photo metadata. The destination must exist at this property.
+    function validClaimLifecycle(data, old, hotelId, claimId) {
+      let audit = /databases/$(database)/documents/hotels/$(hotelId)/audit_logs/$(data.lifecycleAuditId);
+      return isManagerOrAdmin(hotelId)
+        && data.diff(old).affectedKeys().hasOnly(['claimStatus','linkedItemId','closureReason','closedByUid','closedByName','closedAt','lifecycleAuditId','updatedAt'])
+        && data.diff(old).affectedKeys().hasAny(['lifecycleAuditId'])
+        && isValidId(data.lifecycleAuditId) && data.updatedAt == request.time
+        && data.claimStatus == 'Open'
+        && !data.keys().hasAny(['linkedItemId','closureReason','closedByUid','closedByName','closedAt'])
+        && !exists(audit) && existsAfter(audit)
+        && getAfter(audit).data.entityType == 'guest_claim'
+        && getAfter(audit).data.entityId == claimId
+        && getAfter(audit).data.actorUid == request.auth.uid
+        && getAfter(audit).data.createdAt == request.time
+        && ((old.claimStatus == 'Closed' && (!old.keys().hasAny(['linkedItemId']) || old.linkedItemId == '')
+          && getAfter(audit).data.action == 'claim_reopened')
+          || (old.claimStatus == 'Matched' && old.keys().hasAny(['linkedItemId'])
+            && getAfter(audit).data.action == 'claim_unlinked'
+            && validUnlinkedItemAfter(old.linkedItemId, hotelId, claimId)));
+    }
+
+    function validUnlinkedItemAfter(itemId, hotelId, claimId) {
+      let item = /databases/$(database)/documents/hotels/$(hotelId)/lost_found/$(itemId);
+      return exists(item) && get(item).data.linkedClaimId == claimId
+        && get(item).data.status in ['Claim Pending','Awaiting Shipment','Transferred','Potential Match','Unclaimed']
+        && getAfter(item).data.status == 'Unclaimed'
+        && !getAfter(item).data.keys().hasAny(['linkedClaimId'])
+        && getAfter(item).data.updatedAt == request.time;
+    }
+
+    function validClaimItemUnlink(data, old, hotelId, itemId) {
+      let claim = /databases/$(database)/documents/hotels/$(hotelId)/guest_claims/$(old.linkedClaimId);
+      return isManagerOrAdmin(hotelId)
+        && old.status in ['Claim Pending','Awaiting Shipment','Transferred','Potential Match','Unclaimed']
+        && data.status == 'Unclaimed' && !data.keys().hasAny(['linkedClaimId'])
+        && data.diff(old).affectedKeys().hasOnly(['linkedClaimId','status','updatedAt'])
+        && data.updatedAt == request.time && exists(claim)
+        && get(claim).data.claimStatus == 'Matched' && get(claim).data.linkedItemId == itemId
+        && getAfter(claim).data.claimStatus == 'Open'
+        && !getAfter(claim).data.keys().hasAny(['linkedItemId'])
+        && getAfter(claim).data.updatedAt == request.time
+        && getAfter(claim).data.diff(get(claim).data).affectedKeys().hasAny(['lifecycleAuditId']);
+    }
+
     function validClaimLink(data, old, hotelId, claimId) {
       let item = /databases/$(database)/documents/hotels/$(hotelId)/lost_found/$(data.linkedItemId);
       return old.id == claimId && old.hotelId == hotelId
@@ -618,7 +661,7 @@ service cloud.firestore {
           'id', 'hotelId', 'guestName', 'contactInfo', 'itemDescription',
           'approximateDateLost', 'suspectedLocation', 'additionalCharacteristics',
           'claimStatus', 'linkedItemId', 'createdByUid', 'createdByName',
-          'closureReason', 'closedByUid', 'closedByName', 'closedAt',
+          'closureReason', 'closedByUid', 'closedByName', 'closedAt', 'lifecycleAuditId',
           'createdAt', 'updatedAt'
         ])
         && data.id == claimId
@@ -637,6 +680,7 @@ service cloud.firestore {
         && (!data.keys().hasAny(['closedByUid']) || isValidId(data.closedByUid))
         && (!data.keys().hasAny(['closedByName']) || isStringBounded(data.closedByName, 1, 120))
         && (!data.keys().hasAny(['closedAt']) || data.closedAt is timestamp)
+        && (!data.keys().hasAny(['lifecycleAuditId']) || isValidId(data.lifecycleAuditId))
         && isValidId(data.createdByUid)
         && isStringBounded(data.createdByName, 1, 120)
         && data.createdAt is timestamp
@@ -1094,7 +1138,7 @@ service cloud.firestore {
                 && incoming().status in ['Unclaimed', 'Potential Match', 'Claim Pending', 'Awaiting Shipment', 'Pending Disposal', 'Transferred'])
               ? validLostFoundTransfer(incoming(), existing(), hotelId, itemId)
               : (incoming().diff(existing()).affectedKeys().hasAny(['linkedClaimId'])
-                ? validClaimItemLink(incoming(), existing(), hotelId, itemId)
+                ? (!incoming().keys().hasAny(['linkedClaimId']) ? validClaimItemUnlink(incoming(), existing(), hotelId, itemId) : validClaimItemLink(incoming(), existing(), hotelId, itemId))
                 : (isValidLostFound(incoming(), hotelId, itemId)
           && incoming().id == existing().id
           && incoming().hotelId == existing().hotelId
@@ -1150,7 +1194,7 @@ service cloud.firestore {
           && isActiveEmployee(hotelId)
           && isValidGuestClaim(incoming(), hotelId, claimId)
           && incoming().claimStatus == 'Open'
-          && !incoming().keys().hasAny(['closureReason', 'closedByUid', 'closedByName', 'closedAt'])
+          && !incoming().keys().hasAny(['closureReason', 'closedByUid', 'closedByName', 'closedAt', 'lifecycleAuditId'])
           && incoming().createdByUid == request.auth.uid
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
@@ -1164,8 +1208,9 @@ service cloud.firestore {
           && incoming().createdByUid == existing().createdByUid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && (
-            (incoming().claimStatus == 'Closed'
+          && (incoming().diff(existing()).affectedKeys().hasAny(['lifecycleAuditId'])
+            ? validClaimLifecycle(incoming(), existing(), hotelId, claimId)
+            : ((incoming().claimStatus == 'Closed'
               && existing().claimStatus in ['Open', 'Potential Match']
               && (!existing().keys().hasAny(['linkedItemId']) || existing().linkedItemId == '')
               && incoming().diff(existing()).affectedKeys().hasOnly(['claimStatus', 'closureReason', 'closedByUid', 'closedByName', 'closedAt', 'updatedAt'])
@@ -1176,7 +1221,7 @@ service cloud.firestore {
               && (incoming().diff(existing()).affectedKeys().hasAny(['linkedItemId']) || (incoming().claimStatus == 'Matched' && existing().claimStatus != 'Matched')
                 ? validClaimLink(incoming(), existing(), hotelId, claimId)
                 : (isManagerOrAdmin(hotelId) || incoming().diff(existing()).affectedKeys().hasOnly(['claimStatus', 'additionalCharacteristics', 'updatedAt']))))
-          );
+          ));
 
         allow delete: if isValidId(hotelId) && isValidId(claimId) && isDemoOwner(hotelId);
       }
