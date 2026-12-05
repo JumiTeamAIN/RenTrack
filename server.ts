@@ -505,6 +505,40 @@ async function createApp() {
     catch{res.status(502).json({error:'Test checkout unavailable. Verify sandbox configuration.'});}
   });
 
+  // Platform support directory: never return operational guest records or credentials.
+  app.get('/api/platform/properties',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
+    res.setHeader('Cache-Control','no-store');
+    const user=req.authUser;
+    const ownerUid=(process.env.RENTRACK_PLATFORM_OWNER_UID || '').trim();
+    if(!ownerUid || !adminApp || firestoreDatabaseId==='(default)'){res.status(503).json({error:'Platform directory is not configured.'});return;}
+    if(!user || user.uid!==ownerUid || user.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
+    if(!checkRateLimit('platform-directory:'+user.uid,20,60000)){res.sendStatus(429);return;}
+    const cursor=req.query.cursor;
+    if(cursor!==undefined && (typeof cursor!=='string' || !VALID_ID_REGEX.test(cursor))){res.sendStatus(400);return;}
+    try{
+      // Require a fresh, non-revoked identity token for cross-property support access.
+      const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
+      if(verified.uid!==ownerUid || !verified.email_verified || verified.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
+      const db=getFirestore(adminApp,firestoreDatabaseId);
+      let query=db.collection('hotels').orderBy('__name__').limit(26);
+      if(typeof cursor==='string')query=query.startAfter(cursor);
+      const page=await query.get();
+      const properties=await Promise.all(page.docs.slice(0,25).map(async h=>{
+        const data=h.data();
+        const [owner,access]=await Promise.all([
+          typeof data.ownerUid==='string' && VALID_ID_REGEX.test(data.ownerUid)?h.ref.collection('employees').doc(data.ownerUid).get():Promise.resolve(null),
+          h.ref.collection('billing').doc('access').get()
+        ]);
+        const e=owner?.data(),b=access.data();
+        const until=b?.validUntil?.toMillis?.();
+        const valid=typeof until==='number' && Number.isFinite(until);
+        const status=data.isDemo===true?'demo':!b?'unassigned':valid && until>Date.now() && ['pilot','trialing','active','grace'].includes(b.status)?b.status:'inactive';
+        return {id:h.id,name:typeof data.name==='string'?data.name.slice(0,140):'Unnamed property',isDemo:data.isDemo===true,ownerName:typeof e?.displayName==='string'?e.displayName.slice(0,120):null,ownerEmail:typeof e?.email==='string'?e.email.slice(0,254):null,ownerStatus:e?.status==='active'?'active':e?.status==='deactivated'?'deactivated':'unverified',billingStatus:status,validUntil:valid?new Date(until).toISOString():null,aiUsageCount:Number.isFinite(data.aiUsageCount)?data.aiUsageCount:null,aiMonthlyLimit:Number.isFinite(data.aiMonthlyLimit)?data.aiMonthlyLimit:null};
+      }));
+      res.json({properties,nextCursor:page.size>25?properties[properties.length-1].id:null});
+    }catch{res.status(503).json({error:'Unable to read platform directory. Verify service-account permissions and owner configuration.'});}
+  });
+
   // Explicit owner-only binding of an existing test subscription to a fictional demo property.
   app.post('/api/billing/test-bind',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
     const config=testCheckoutConfig(process.env), user=req.authUser;
