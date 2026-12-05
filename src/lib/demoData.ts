@@ -455,8 +455,7 @@ export function buildDemoSeedData(params: {
       approximateDateLost: fiveDaysAgo,
       suspectedLocation: 'Guest Room 614',
       additionalCharacteristics: 'Round frames with slight gold hinge detail',
-      claimStatus: 'Potential Match',
-      linkedItemId: 'demo_lf_02',
+      claimStatus: 'Open',
       createdByUid: params.uid,
       createdByName: 'Maya Lin',
       createdAt: ts(),
@@ -498,12 +497,12 @@ export function buildDemoSeedData(params: {
       hotelId,
       entityType: 'package',
       entityId: 'demo_pkg_02',
-      action: 'released',
+      action: 'created',
       actorUid: params.uid,
       actorName: 'Maya Lin',
       actorRole: 'hotel_admin',
       actorDepartment: 'Front Desk',
-      summary: 'Released demo_pkg_02 (Photo ID & Room Key Verified)',
+      summary: 'Logged demo_pkg_02 (FedEx) at Front Desk Cabinet A',
       createdAt: ts(),
     },
     {
@@ -524,31 +523,9 @@ export function buildDemoSeedData(params: {
   const transitionUpdates = [
     {
       collection: 'packages' as const,
-      id: 'demo_pkg_02',
-      data: {
-        status: 'Collected',
-        releasedByUid: params.uid,
-        releasedByName: 'Maya Lin',
-        releasedToName: 'Marcus Holloway',
-        releaseVerification: 'Photo ID & Room Key Verified',
-        releasedAt: ts(),
-        updatedAt: ts(),
-      },
-    },
-    {
-      collection: 'packages' as const,
       id: 'demo_pkg_04',
       data: {
         status: 'Exception / Investigation',
-        updatedAt: ts(),
-      },
-    },
-    {
-      collection: 'lost_found' as const,
-      id: 'demo_lf_02',
-      data: {
-        status: 'Potential Match',
-        linkedClaimId: 'demo_clm_01',
         updatedAt: ts(),
       },
     },
