@@ -459,7 +459,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
   };
 
   const canApproveDisposition =
-    effectiveRole === 'hotel_admin' || effectiveRole === 'manager';
+    !selectedItem?.isSensitive || effectiveRole === 'hotel_admin' || effectiveRole === 'manager';
 
   const isTerminalItem = (status: LostFoundStatus) =>
     ['Claimed', 'Shipped', 'Donated', 'Disposed'].includes(status);
@@ -1374,7 +1374,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                             : 'text-slate-600'
                         }`}
                       >
-                        Approve Disposal
+                        Record Disposal
                       </button>
                     )}
                   </>
@@ -1478,10 +1478,10 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                   {selectedItem.dispositionApprovedByName && (
                     <div className="rounded-xl border border-slate-200 bg-slate-100 p-4 text-xs space-y-1">
                       <div className="font-semibold text-slate-900">
-                        Disposition Approved: {selectedItem.status}
+                        Disposition Recorded: {selectedItem.status}
                       </div>
                       <div>
-                        Approved by {selectedItem.dispositionApprovedByName} · Method:{' '}
+                        Recorded by {selectedItem.dispositionApprovedByName} · Method:{' '}
                         {selectedItem.dispositionMethod}
                       </div>
                       <div className="text-slate-600">Reason: {selectedItem.dispositionReason}</div>
@@ -1735,7 +1735,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                 </form>
               )}
 
-              {drawerTab === 'disposition' && canApproveDisposition && (
+              {drawerTab === 'disposition' && canApproveDisposition && !isTerminalItem(selectedItem.status) && (
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
@@ -1760,7 +1760,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                   <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900 flex items-center gap-2">
                     <AlertTriangle className="w-4 h-4 shrink-0" />
                     <span>
-                      Management approval is permanently recorded. Records remain preserved for compliance.
+                      Record only a completed action permitted by hotel policy. Your identity and the historical record are preserved.
                     </span>
                   </div>
                   <div>
@@ -1772,8 +1772,8 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                       onChange={(e) => setDispStatus(e.target.value as 'Donated' | 'Disposed')}
                       className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm bg-white min-h-[44px]"
                     >
-                      <option value="Donated">Approve Donation</option>
-                      <option value="Disposed">Approve Disposal</option>
+                      <option value="Donated">Record Donation</option>
+                      <option value="Disposed">Record Disposal</option>
                     </select>
                   </div>
                   <div>
@@ -1791,7 +1791,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Approval Reason *
+                      Reason and contact attempts *
                     </label>
                     <textarea
                       rows={2}
@@ -1807,7 +1807,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                     disabled={drawerBusy}
                     className="w-full py-3 rounded-xl bg-amber-700 text-white text-sm font-semibold min-h-[48px]"
                   >
-                    {drawerBusy ? 'Approving...' : `Approve ${dispStatus}`}
+                    {drawerBusy ? 'Saving...' : `Record ${dispStatus}`}
                   </button>
                 </form>
               )}

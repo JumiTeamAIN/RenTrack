@@ -1115,7 +1115,7 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
                     </button>
                   </>
                 )}
-                {canManageOrCorrect && !isTerminal(selectedPkg.status) && (
+                {!isTerminal(selectedPkg.status) && (
                   <button type="button" onClick={() => setDrawerMode('disposition')} className="px-3 py-1.5 rounded-md text-xs font-medium min-h-[36px] text-amber-800">Record disposition</button>
                 )}
                 {canManageOrCorrect && (
@@ -1220,7 +1220,7 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
                   {selectedPkg.dispositionApprovedByUid && (
                     <div className="rounded-xl border border-slate-200 p-4 space-y-2 text-xs">
                       <div className="font-semibold">Disposition history: {selectedPkg.status}</div>
-                      <div>Authorized by {selectedPkg.dispositionApprovedByName} · {formatShortDateTime(selectedPkg.dispositionApprovedAt)}</div>
+                      <div>Recorded by {selectedPkg.dispositionApprovedByName} · {formatShortDateTime(selectedPkg.dispositionApprovedAt)}</div>
                       <div>{selectedPkg.dispositionReason}</div>
                     </div>
                   )}
@@ -1350,7 +1350,7 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
                 </form>
               )}
 
-              {drawerMode === 'disposition' && canManageOrCorrect && !isTerminal(selectedPkg.status) && (
+              {drawerMode === 'disposition' && !isTerminal(selectedPkg.status) && (
                 <form className="space-y-4" onSubmit={async (e) => {
                   e.preventDefault();
                   if (actionBusy || !dispositionConfirmed || !dispositionReason.trim()) return;
