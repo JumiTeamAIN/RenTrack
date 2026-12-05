@@ -62,7 +62,7 @@ export function ReleaseUpdateBanner() {
     };
   }, []);
   async function applyUpdate() {
-    if (busy || !window.confirm('Save or finish any work in progress before updating RenTrack. Reload this tab now?')) return;
+    if (busy || !window.confirm('Save or finish any work in progress in all RenTrack tabs before updating. Reload this tab now?')) return;
     setBusy(true); setError('');
     try {
       const reg = registration.current;
@@ -94,7 +94,7 @@ export function ReleaseUpdateBanner() {
   }
   if (!waiting && !mismatch) return null;
   return <aside role="status" className="sticky top-0 z-[100] bg-amber-50 border-b border-amber-300 px-4 py-3 text-sm text-amber-950 flex flex-wrap items-center justify-between gap-3">
-    <div><strong>RenTrack update available.</strong> Save your current work before updating. {error && <span>{error}</span>}</div>
+    <div><strong>RenTrack update available.</strong> Save your current work in all open RenTrack tabs before updating. If the update remains stuck, close all RenTrack tabs and reopen, or use <a className="underline" href="/recover.html">browser recovery</a> after saving. {error && <span>{error}</span>}</div>
     <button type="button" disabled={busy} onClick={() => void applyUpdate()} className="rounded-lg bg-amber-900 text-white px-4 py-2 disabled:opacity-50">{busy?'Updating…':'Update now'}</button>
   </aside>;
 }
