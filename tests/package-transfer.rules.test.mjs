@@ -124,3 +124,21 @@ test('client cannot grant own subscription access',async()=>{
  batch.set(doc(db,'hotels',hotel,'billing','access'),{status:'active',validUntil:new Date(Date.now()+86400000)});
  await denied(batch.commit());
 });
+
+test('new verified user can provision isolated professional-tier demo with live onboarding closed',async()=>{
+ const uid='demoqa',id='demo_'+uid;
+ await adminDb.doc('platform_settings/onboarding').delete();
+ await adminDb.doc('hotels/'+id+'/employees/'+uid).delete();
+ await adminDb.doc('hotels/'+id).delete();
+ const db=dbFor(uid),batch=writeBatch(db);
+ batch.set(doc(db,'hotels',id),{id,name:'QA Demo',address:'',timezone:'America/New_York',brandColor:'#0A192F',isDemo:true,ownerUid:uid,departments:['Front Desk'],itemCategories:['Other'],defaultRetentionDays:90,categoryRetentionDays:{},signatureRequiredForRelease:true,notificationEmailEnabled:false,aiModel:'gemini-4-hydrogen',aiMonthlyLimit:1000,aiEnabled:true,aiUsageMonthKey:'2026-12',aiUsageCount:0,subscriptionTier:'professional',createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+ batch.set(doc(db,'hotels',id,'employees',uid),{uid,hotelId:id,email:uid+'@example.com',displayName:'QA Demo',role:'hotel_admin',department:'Front Desk',status:'active',createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+ await batch.commit();
+ assert.equal((await adminDb.doc('hotels/'+id).get()).data().isDemo,true);
+});
+test('existing live property owner cannot recreate missing membership via bootstrap',async()=>{
+ const uid='formerowner',id='htl_existing_owner';
+ await adminDb.doc('hotels/'+id).set({id,ownerUid:uid,isDemo:false});
+ await adminDb.doc('hotels/'+id+'/employees/'+uid).delete();
+ const db=dbFor(uid);await denied(writeBatch(db).set(doc(db,'hotels',id,'employees',uid),{uid,hotelId:id,email:uid+'@example.com',displayName:'Former Owner',role:'hotel_admin',department:'Management',status:'active',createdAt:serverTimestamp(),updatedAt:serverTimestamp()}).commit());
+});
