@@ -96,7 +96,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   oobCode,
   publicAppUrl,
   isPlatformOwner = false,
-  canOnboardLiveProperty = true,
+  canOnboardLiveProperty = false,
   authNotice,
   onClearAuthAction,
   onRefreshUserVerification,
@@ -392,7 +392,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
   const handleCreateProperty = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || !user.email || !user.emailVerified || !hotelName.trim()) return;
+    if (!user || !user.email || !user.emailVerified || !hotelName.trim() || !canOnboardLiveProperty) return;
     setError(null);
     setBusyAction('create_hotel');
     try {
@@ -745,7 +745,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           <div className="space-y-1.5">
             <h2 className="text-2xl font-bold text-slate-900 font-display">Create Account</h2>
             <p className="text-sm text-slate-600">
-              Register with any valid work email (Microsoft 365, corporate domain, or Google). Property access still requires an administrator invitation or property authorization.
+              Create a free account to accept an employee invitation or explore a fictional demo. New live hotel properties require Team AIN approval. Paid subscriptions are not yet available.
             </p>
           </div>
 
