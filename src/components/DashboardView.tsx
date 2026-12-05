@@ -148,7 +148,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
         <button
           type="button"
-          onClick={() => onNavigate('packages')}
+          onClick={() => onNavigate('packages', 'received-today')}
           className="bg-white border border-slate-200 rounded-xl p-4 text-left hover:border-slate-300 transition-colors"
         >
           <div className="text-xs font-medium text-slate-500">Packages Received Today</div>

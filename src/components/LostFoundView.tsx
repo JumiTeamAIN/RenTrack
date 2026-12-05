@@ -320,6 +320,9 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
       return;
     }
 
+    analysisGenerationRef.current += 1;
+    analysisInFlightRef.current = false;
+    setAnalyzingAI(false);
     setSubmittingItem(true);
     let stage = 'Uploading photos';
     setSaveStage(stage);
@@ -951,6 +954,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                   <div className="flex items-center gap-2 text-xs font-medium text-teal-800">
                     <Sparkles className="w-4 h-4 animate-spin" />
                     <span>Analyzing item photograph with Gemini...</span>
+                    <button type="button" onClick={() => { analysisGenerationRef.current += 1; analysisInFlightRef.current = false; setAnalyzingAI(false); setAiFailed(true); setAiMessage('Manual entry selected. Photos are retained; retry AI if needed.'); }} className="underline min-h-[44px]">Continue manually</button>
                   </div>
                 )}
 
@@ -1191,7 +1195,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={submittingItem || analyzingAI}
+                  disabled={submittingItem}
                   className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#0A192F] text-white text-sm font-semibold hover:bg-slate-800 disabled:opacity-50 min-h-[44px]"
                 >
                   <CheckCircle2 className="w-4 h-4" />

@@ -263,6 +263,33 @@ service cloud.firestore {
         : get(hotelPath(hotelId)).data.signatureRequiredForRelease == false;
     }
 
+    // Corrections validate only approved fields and require a fresh, atomic audit record.
+    function validPackageCorrection(data, old, hotelId, packageId) {
+      let audit = /databases/$(database)/documents/hotels/$(hotelId)/audit_logs/$(data.correctionAuditId);
+      let changed = data.diff(old).affectedKeys();
+      return isManagerOrAdmin(hotelId)
+        && old.id == packageId && old.hotelId == hotelId
+        && changed.hasOnly(['recipientName', 'recipientType', 'roomNumber', 'trackingNumber', 'trackingNormalized', 'carrier', 'status', 'notes', 'updatedAt', 'correctionAuditId'])
+        && changed.hasAny(['correctionAuditId'])
+        && isValidId(data.correctionAuditId)
+        && data.updatedAt == request.time
+        && (!changed.hasAny(['recipientName']) || isStringBounded(data.recipientName, 1, 160))
+        && (!changed.hasAny(['recipientType']) || data.recipientType in ['unknown', 'guest', 'future_guest', 'departed_guest', 'employee', 'department', 'group', 'other'])
+        && (!changed.hasAny(['roomNumber']) || isStringBounded(data.roomNumber, 0, 32))
+        && (!changed.hasAny(['trackingNumber']) || isStringBounded(data.trackingNumber, 0, 120))
+        && (!changed.hasAny(['trackingNormalized']) || isStringBounded(data.trackingNormalized, 0, 120))
+        && (!changed.hasAny(['carrier']) || data.carrier in ['UPS', 'FedEx', 'USPS', 'DHL', 'Amazon', 'Other'])
+        && (!changed.hasAny(['notes']) || isStringBounded(data.notes, 0, 1000))
+        && (data.status == old.status || (!(old.status in ['Collected', 'Returned to Sender', 'Disposed', 'Donated']) && data.status in ['Received', 'Awaiting Pickup', 'Transferred', 'Exception / Investigation']))
+        && !exists(audit) && existsAfter(audit)
+        && getAfter(audit).data.entityType == 'package'
+        && getAfter(audit).data.entityId == packageId
+        && getAfter(audit).data.action == 'corrected'
+        && getAfter(audit).data.actorUid == request.auth.uid
+        && getAfter(audit).data.createdAt == request.time
+        && isStringBounded(getAfter(audit).data.summary, 1, 400);
+    }
+
     function validPackageTransfer(data, old, hotelId, packageId) {
       let location = /databases/$(database)/documents/hotels/$(hotelId)/storage_locations/$(data.storageLocationId);
       return old.id == packageId && old.hotelId == hotelId
@@ -330,7 +357,7 @@ service cloud.firestore {
           'mediaAccessToken', 'staticSamplePath', 'receivedByUid', 'receivedByName',
           'receivedDepartment', 'receivedDateKey', 'releasedByUid', 'releasedByName',
           'releasedToName', 'releaseVerification', 'releaseSignatureData', 'releasedAt',
-          'dispositionApprovedByUid', 'dispositionApprovedByName', 'dispositionApprovedAt', 'dispositionReason',
+          'dispositionApprovedByUid', 'dispositionApprovedByName', 'dispositionApprovedAt', 'dispositionReason', 'correctionAuditId',
           'createdAt', 'updatedAt'
         ])
         && data.id == packageId
@@ -372,6 +399,7 @@ service cloud.firestore {
         && (!data.keys().hasAny(['dispositionApprovedByName']) || isStringBounded(data.dispositionApprovedByName, 1, 120))
         && (!data.keys().hasAny(['dispositionApprovedAt']) || data.dispositionApprovedAt is timestamp)
         && (!data.keys().hasAny(['dispositionReason']) || isStringBounded(data.dispositionReason, 1, 400))
+        && (!data.keys().hasAny(['correctionAuditId']) || isValidId(data.correctionAuditId))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -965,7 +993,7 @@ service cloud.firestore {
           && isValidId(packageId)
           && isActiveEmployee(hotelId)
           && isValidPackage(incoming(), hotelId, packageId)
-          && !incoming().keys().hasAny(['dispositionApprovedByUid', 'dispositionApprovedByName', 'dispositionApprovedAt', 'dispositionReason'])
+          && !incoming().keys().hasAny(['dispositionApprovedByUid', 'dispositionApprovedByName', 'dispositionApprovedAt', 'dispositionReason', 'correctionAuditId'])
           && incoming().receivedByUid == request.auth.uid
           && incoming().status in ['Received', 'Awaiting Pickup']
           && incoming().createdAt == request.time
@@ -974,7 +1002,9 @@ service cloud.firestore {
         allow update: if isValidId(hotelId)
           && isValidId(packageId)
           && isActiveEmployee(hotelId)
-          && ((incoming().status in ['Returned to Sender', 'Disposed', 'Donated'] && incoming().status != existing().status)
+          && (incoming().diff(existing()).affectedKeys().hasAny(['correctionAuditId'])
+            ? validPackageCorrection(incoming(), existing(), hotelId, packageId)
+            : ((incoming().status in ['Returned to Sender', 'Disposed', 'Donated'] && incoming().status != existing().status)
               ? (existing().id == packageId && existing().hotelId == hotelId
                 && !(existing().status in ['Collected', 'Returned to Sender', 'Disposed', 'Donated'])
                 && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'dispositionApprovedByUid', 'dispositionApprovedByName', 'dispositionApprovedAt', 'dispositionReason', 'updatedAt'])
@@ -999,13 +1029,13 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
-            isManagerOrAdmin(hotelId)
+            (isManagerOrAdmin(hotelId) && !incoming().diff(existing()).affectedKeys().hasAny(['recipientName', 'recipientType', 'roomNumber', 'trackingNumber', 'trackingNormalized', 'carrier', 'status', 'notes']))
             || (
               !(existing().status in ['Collected', 'Returned to Sender', 'Disposed', 'Donated'])
               && (
                 (
                   incoming().status in ['Received', 'Awaiting Pickup', 'Transferred', 'Exception / Investigation']
-                  && incoming().diff(existing()).affectedKeys().hasOnly(['storageLocationId', 'storageLocationName', 'status', 'notes', 'roomNumber', 'recipientType', 'updatedAt'])
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['storageLocationId', 'storageLocationName', 'status', 'notes', 'updatedAt'])
                 )
                 || (
                   incoming().status == 'Collected'
@@ -1019,7 +1049,7 @@ service cloud.firestore {
               )
             )
           )
-            )))));
+            ))))));
 
         allow delete: if isValidId(hotelId) && isValidId(packageId) && isDemoOwner(hotelId);
       }
