@@ -512,25 +512,38 @@ async function createApp() {
     return record?.uid===uid && record?.email==='jumi@teamain.org' && record?.status==='active' && record?.role==='platform_owner';
   }
 
+  // Log only controlled stage names and allowlisted error codes, never raw exception messages.
+  function platformDiagnostic(operation:string,stage:string,error?:unknown) {
+    const raw=(error as {code?:unknown}|undefined)?.code;
+    const allowed=['auth/insufficient-permission','auth/id-token-revoked','auth/id-token-expired','auth/user-disabled','auth/user-not-found','auth/internal-error','auth/invalid-credential','auth/invalid-id-token','PERMISSION_DENIED','UNAUTHENTICATED','NOT_FOUND','FAILED_PRECONDITION','UNAVAILABLE','DEADLINE_EXCEEDED','7','16','5','9','14','4'];
+    const code=typeof raw==='number'||typeof raw==='string'?String(raw):'unknown';
+    console.warn(JSON.stringify({event:'RENTRACK_PLATFORM_DIAGNOSTIC',operation,stage,code:allowed.includes(code)?code:'unknown',ownerUidConfigured:Boolean(process.env.RENTRACK_PLATFORM_OWNER_UID?.trim()),adminInitialized:Boolean(adminApp),namedDatabase:firestoreDatabaseId!=='(default)'}));
+  }
+
   // Platform support directory: never return operational guest records or credentials.
   app.get('/api/platform/properties',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
     res.setHeader('Cache-Control','no-store');
     const user=req.authUser;
     const ownerUid=(process.env.RENTRACK_PLATFORM_OWNER_UID || '').trim();
-    if(!ownerUid || !adminApp || firestoreDatabaseId==='(default)'){res.status(503).json({error:'Platform directory is not configured.'});return;}
+    if(!ownerUid || !adminApp || firestoreDatabaseId==='(default)'){platformDiagnostic('directory','configuration');res.status(503).json({error:'Platform directory is not configured.'});return;}
     if(!user || user.uid!==ownerUid || user.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
     if(!checkRateLimit('platform-directory:'+user.uid,20,60000)){res.sendStatus(429);return;}
     const cursor=req.query.cursor;
     if(cursor!==undefined && (typeof cursor!=='string' || !VALID_ID_REGEX.test(cursor))){res.sendStatus(400);return;}
+    let stage='token_revocation_check';
     try{
       // Require a fresh, non-revoked identity token for cross-property support access.
       const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
-      if(!(await hasTrustedPlatformOwner(verified.uid))){res.sendStatus(403);return;}
+      stage='trusted_owner_read';
+      if(!(await hasTrustedPlatformOwner(verified.uid))){platformDiagnostic('directory','trusted_owner_rejected');res.sendStatus(403);return;}
       if(verified.uid!==ownerUid || !verified.email_verified || verified.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
+      stage='database_initialization';
       const db=getFirestore(adminApp,firestoreDatabaseId);
       let query=db.collection('hotels').orderBy('__name__').limit(26);
       if(typeof cursor==='string')query=query.startAfter(cursor);
+      stage='property_query';
       const page=await query.get();
+      stage='property_metadata_reads';
       const properties=await Promise.all(page.docs.slice(0,25).map(async h=>{
         const data=h.data();
         const [owner,access]=await Promise.all([
@@ -544,7 +557,7 @@ async function createApp() {
         return {id:h.id,name:typeof data.name==='string'?data.name.slice(0,140):'Unnamed property',isDemo:data.isDemo===true,ownerName:typeof e?.displayName==='string'?e.displayName.slice(0,120):null,ownerEmail:typeof e?.email==='string'?e.email.slice(0,254):null,ownerStatus:e?.status==='active'?'active':e?.status==='deactivated'?'deactivated':'unverified',billingStatus:status,validUntil:valid?new Date(until).toISOString():null,aiUsageCount:Number.isFinite(data.aiUsageCount)?data.aiUsageCount:null,aiMonthlyLimit:Number.isFinite(data.aiMonthlyLimit)?data.aiMonthlyLimit:null};
       }));
       res.json({properties,nextCursor:page.size>25?properties[properties.length-1].id:null});
-    }catch{res.status(503).json({error:'Unable to read platform directory. Verify service-account permissions and owner configuration.'});}
+    }catch(error){platformDiagnostic('directory',stage,error);res.status(503).json({error:'Unable to read platform directory. Verify service-account permissions and owner configuration.'});}
   });
 
   // Recovery is disabled until strong authentication and support procedures are configured.
@@ -557,13 +570,18 @@ async function createApp() {
     if(!checkRateLimit('platform-recovery:'+actor.uid,5,60000)){res.sendStatus(429);return;}
     const {hotelId,targetEmail,expectedOwnerEmail,action,previousAccess,reason,authorizationReference,confirmation}=req.body||{};
     if(typeof hotelId!=='string'||!VALID_ID_REGEX.test(hotelId)||confirmation!==hotelId||typeof targetEmail!=='string'||targetEmail.length>254||!/^\S+@\S+\.\S+$/.test(targetEmail)||typeof expectedOwnerEmail!=='string'||expectedOwnerEmail.length>254||!['transfer','restore'].includes(action)||!['deactivate','manager','associate','keep'].includes(previousAccess)||typeof reason!=='string'||reason.trim().length<10||reason.length>500||typeof authorizationReference!=='string'||authorizationReference.trim().length<5||authorizationReference.length>200){res.status(400).json({error:'Complete all recovery fields and confirm the property ID.'});return;}
+    let stage='token_revocation_check';
     try{
       const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
-      if(!(await hasTrustedPlatformOwner(verified.uid))){res.sendStatus(403);return;}
+      stage='trusted_owner_read';
+      if(!(await hasTrustedPlatformOwner(verified.uid))){platformDiagnostic('recovery','trusted_owner_rejected');res.sendStatus(403);return;}
       if(verified.uid!==ownerUid||!verified.email_verified||verified.email?.toLowerCase()!=='jumi@teamain.org'||!verified.firebase?.sign_in_second_factor||Date.now()/1000-verified.auth_time>300){res.status(403).json({error:'Sign in again using multifactor authentication before recovery.'});return;}
+      stage='replacement_identity_lookup';
       const target=await getAuth(adminApp).getUserByEmail(targetEmail.trim().toLowerCase());
       if(target.disabled||!target.emailVerified||!target.email||!VALID_ID_REGEX.test(target.uid)){res.status(400).json({error:'Replacement administrator must have an enabled, verified RenTrack account.'});return;}
+      stage='database_initialization';
       const db=getFirestore(adminApp,firestoreDatabaseId),hotelRef=db.collection('hotels').doc(hotelId),auditRef=db.collection('platform_audit_logs').doc();
+      stage='recovery_transaction';
       await db.runTransaction(async tx=>{
         const hotel=await tx.get(hotelRef),h=hotel.data();
         if(!h||h.isDemo!==false||typeof h.ownerUid!=='string'||!VALID_ID_REGEX.test(h.ownerUid))throw new Error('Property unavailable');
@@ -588,7 +606,7 @@ async function createApp() {
         tx.create(auditRef,{id:auditRef.id,hotelId,action,actorUid:actor.uid,previousOwnerUid:h.ownerUid,targetUid:target.uid,previousAccess,reason:reason.trim(),authorizationReference:authorizationReference.trim(),createdAt:now});
       });
       res.json({completed:true});
-    }catch{res.status(409).json({error:'Recovery not completed. Verify property ownership, target registration, recent MFA and service permissions, then refresh.'});}
+    }catch(error){platformDiagnostic('recovery',stage,error);res.status(409).json({error:'Recovery not completed. Verify property ownership, target registration, recent MFA and service permissions, then refresh.'});}
   });
 
   // Platform audit metadata only; never expose operational guest records.
@@ -598,10 +616,13 @@ async function createApp() {
     if(!uid||!adminApp||firestoreDatabaseId==='(default)'){res.sendStatus(503);return;}
     if(!actor||actor.uid!==uid||actor.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
     if(!checkRateLimit('platform-audit:'+uid,20,60000)){res.sendStatus(429);return;}
+    let stage='token_revocation_check';
     try{
       const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
-      if(!(await hasTrustedPlatformOwner(verified.uid))){res.sendStatus(403);return;}
+      stage='trusted_owner_read';
+      if(!(await hasTrustedPlatformOwner(verified.uid))){platformDiagnostic('audit','trusted_owner_rejected');res.sendStatus(403);return;}
       if(verified.uid!==uid||!verified.email_verified||verified.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
+      stage='database_initialization';
       const db=getFirestore(adminApp,firestoreDatabaseId),cursor=req.query.cursor;
       let query=db.collection('platform_audit_logs').orderBy('createdAt','desc').orderBy('__name__','desc').limit(26);
       if(cursor!==undefined){
@@ -610,10 +631,11 @@ async function createApp() {
         if(!doc.exists){res.sendStatus(400);return;}
         query=query.startAfter(doc);
       }
+      stage='audit_query';
       const page=await query.get();
       const entries=page.docs.slice(0,25).map(d=>{const v=d.data();return {id:d.id,hotelId:v.hotelId,action:v.action,actorUid:v.actorUid,reason:v.reason,authorizationReference:v.authorizationReference,createdAt:v.createdAt?.toDate?.()?.toISOString()||null};});
       res.json({entries,nextCursor:page.size>25?entries[entries.length-1].id:null});
-    }catch{res.status(503).json({error:'Audit history unavailable.'});}
+    }catch(error){platformDiagnostic('audit',stage,error);res.status(503).json({error:'Audit history unavailable.'});}
   });
 
   // Manual pilot grants are bounded, audited, and never override Stripe-managed subscriptions.
@@ -625,11 +647,15 @@ async function createApp() {
     if(!checkRateLimit('platform-pilot:'+uid,5,60000)){res.sendStatus(429);return;}
     const {hotelId,confirmation,action,days,reason,authorizationReference}=req.body||{};
     if(typeof hotelId!=='string'||!VALID_ID_REGEX.test(hotelId)||confirmation!==hotelId||!['grant','revoke'].includes(action)||(action==='grant'&&(!Number.isInteger(days)||days<1||days>90))||typeof reason!=='string'||reason.trim().length<10||reason.length>500||typeof authorizationReference!=='string'||authorizationReference.trim().length<5||authorizationReference.length>200){res.status(400).json({error:'Complete the pilot access form and confirm property ID.'});return;}
+    let stage='token_revocation_check';
     try{
       const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
-      if(!(await hasTrustedPlatformOwner(verified.uid))){res.sendStatus(403);return;}
+      stage='trusted_owner_read';
+      if(!(await hasTrustedPlatformOwner(verified.uid))){platformDiagnostic('pilot','trusted_owner_rejected');res.sendStatus(403);return;}
       if(verified.uid!==uid||!verified.email_verified||verified.email?.toLowerCase()!=='jumi@teamain.org'||!verified.firebase?.sign_in_second_factor||Date.now()/1000-verified.auth_time>300){res.status(403).json({error:'Recent MFA sign-in required.'});return;}
+      stage='database_initialization';
       const db=getFirestore(adminApp,firestoreDatabaseId),hotel=db.collection('hotels').doc(hotelId),grant=hotel.collection('billing').doc('access'),audit=db.collection('platform_audit_logs').doc();
+      stage='pilot_transaction';
       await db.runTransaction(async tx=>{
         const [h,g]=await Promise.all([tx.get(hotel),tx.get(grant)]);
         if(!h.exists||h.data()?.isDemo!==false)throw Error('Live property required');
@@ -641,7 +667,7 @@ async function createApp() {
         tx.create(audit,{id:audit.id,hotelId,action:action==='grant'?'pilot_granted':'pilot_revoked',actorUid:uid,reason:reason.trim(),authorizationReference:authorizationReference.trim(),createdAt:FieldValue.serverTimestamp(),previousStatus:old?.status||null,validUntil:until});
       });
       res.json({completed:true});
-    }catch{res.status(409).json({error:'Pilot change not completed. Verify property and existing entitlement.'});}
+    }catch(error){platformDiagnostic('pilot',stage,error);res.status(409).json({error:'Pilot change not completed. Verify property and existing entitlement.'});}
   });
 
   // Explicit owner-only binding of an existing test subscription to a fictional demo property.
