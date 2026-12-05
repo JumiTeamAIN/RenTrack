@@ -12,6 +12,8 @@ import { GoogleGenAI, ThinkingLevel, Type, type GenerateContentResponse } from '
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { getStorage } from 'firebase-admin/storage';
+import { getFirestore, Timestamp } from 'firebase-admin/firestore';
+import {verifyStripeSignature,sandboxEntitlement} from './server/stripeSync.ts';
 import { RELEASE_ID, readBuildId } from './src/lib/releaseInfo.ts';
 import { isActiveMediaMember, isMediaImage, savePrivateMedia, loadPrivateMedia, hashMediaToken, mediaTokenMatches, MediaAccessDenied, type MediaBackend, type StoredMediaMeta } from './server/privateMedia.ts';
 import {
@@ -398,6 +400,51 @@ async function createApp() {
     res.once('close', () => report(res.writableFinished ? 'finished' : 'disconnected'));
     next();
   });
+  // Raw body must precede JSON parsing. Sandbox records never grant live operational access.
+  app.post('/api/billing/stripe-test-webhook', express.raw({type:'application/json',limit:'256kb'}), async (req,res)=>{
+    const config=testCheckoutConfig(process.env);
+    const secret=process.env.STRIPE_TEST_WEBHOOK_SECRET || '';
+    if(!config || !adminApp || firestoreDatabaseId==='(default)' || !secret.startsWith('whsec_')){res.sendStatus(503);return;}
+    const signature=req.get('stripe-signature') || '';
+    if(!Buffer.isBuffer(req.body) || !verifyStripeSignature(req.body,signature,secret)){res.sendStatus(400);return;}
+    try{
+      const event=JSON.parse(req.body.toString('utf8'));
+      if(event.livemode!==false || !/^evt_[A-Za-z0-9]+$/.test(event.id)){res.sendStatus(400);return;}
+      const object=event.data?.object;
+      const supported=['customer.subscription.created','customer.subscription.updated','customer.subscription.deleted'];
+      if(!supported.includes(event.type)){res.sendStatus(200);return;}
+      const id=object?.id;
+      if(typeof id!=='string' || !/^sub_[A-Za-z0-9]+$/.test(id)){res.sendStatus(400);return;}
+      const db=getFirestore(adminApp,firestoreDatabaseId);
+      const eventRef=db.collection('stripe_test_events').doc(event.id);
+      if((await eventRef.get()).exists){res.sendStatus(200);return;}
+      const mappingRef=db.collection('stripe_test_mappings').doc(id);
+      const mapping=(await mappingRef.get()).data();
+      if(!mapping){res.sendStatus(503);return;}
+      if(typeof mapping.hotelId!=='string' || !VALID_ID_REGEX.test(mapping.hotelId) || typeof mapping.uid!=='string'){res.sendStatus(400);return;}
+      const observedAt=Date.now();
+      // Retrieve current state rather than trusting delivery order or event snapshots.
+      const response=await fetch('https://api.stripe.com/v1/subscriptions/'+id,{headers:{Authorization:'Bearer '+config.key},signal:AbortSignal.timeout(10000)});
+      if(!response.ok){res.sendStatus(503);return;}
+      const sub=await response.json();
+      const state=sandboxEntitlement(sub,config.price);
+      if(!state || sub.id!==id || sub.metadata?.rentrack_uid!==mapping.uid){res.sendStatus(400);return;}
+      const hotelRef=db.collection('hotels').doc(mapping.hotelId);
+      const employeeRef=hotelRef.collection('employees').doc(mapping.uid);
+      const stateRef=db.collection('stripe_test_property_state').doc(mapping.hotelId);
+      await db.runTransaction(async tx=>{
+        const [seen,latestMapping,hotel,employee,previous]=await Promise.all([tx.get(eventRef),tx.get(mappingRef),tx.get(hotelRef),tx.get(employeeRef),tx.get(stateRef)]);
+        if(seen.exists)return;
+        if(latestMapping.data()?.hotelId!==mapping.hotelId || latestMapping.data()?.uid!==mapping.uid || !hotel.exists || hotel.data()?.isDemo!==true || employee.data()?.status!=='active' || employee.data()?.role!=='hotel_admin')throw new Error('Invalid sandbox mapping');
+        if(previous.exists && previous.data()?.subscriptionId!==id)throw new Error('Sandbox property already mapped');
+        if(previous.exists && (previous.data()?.observedAt?.toMillis() ?? 0)>observedAt){tx.create(eventRef,{subscriptionId:id,processedAt:Timestamp.now(),testMode:true});return;}
+        // Keep snapshots isolated from the real entitlement collection.
+        tx.set(stateRef,{hotelId:mapping.hotelId,subscriptionId:id,status:state.status,stripeStatus:state.stripeStatus,validUntil:Timestamp.fromMillis(state.validUntilMs),observedAt:Timestamp.fromMillis(observedAt),testMode:true});
+        tx.create(eventRef,{subscriptionId:id,processedAt:Timestamp.now(),testMode:true});
+      });
+      res.sendStatus(200);
+    }catch{res.sendStatus(503);}
+  });
   app.use(express.json({ limit: '8mb' }));
 
   // Basic security headers
@@ -456,6 +503,34 @@ async function createApp() {
     if(!checkRateLimit('billing-test:'+user.uid,5,60000)){res.status(429).json({error:'Try again later.'});return;}
     try{const url=await createTestCheckout(config,user.uid,user.email!,attempt);res.setHeader('Cache-Control','no-store');res.json({url,testMode:true});}
     catch{res.status(502).json({error:'Test checkout unavailable. Verify sandbox configuration.'});}
+  });
+
+  // Explicit owner-only binding of an existing test subscription to a fictional demo property.
+  app.post('/api/billing/test-bind',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
+    const config=testCheckoutConfig(process.env), user=req.authUser;
+    if(!config || !adminApp || firestoreDatabaseId==='(default)'){res.sendStatus(503);return;}
+    if(user?.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
+    const {hotelId,subscriptionId}=req.body || {};
+    if(typeof hotelId!=='string' || hotelId!=='demo_'+user.uid || !VALID_ID_REGEX.test(hotelId) || typeof subscriptionId!=='string' || !/^sub_[A-Za-z0-9]+$/.test(subscriptionId)){res.sendStatus(400);return;}
+    if(!checkRateLimit('test-bind:'+user.uid,5,60000)){res.sendStatus(429);return;}
+    try{
+      const observedAt=Date.now();
+      const response=await fetch('https://api.stripe.com/v1/subscriptions/'+subscriptionId,{headers:{Authorization:'Bearer '+config.key},signal:AbortSignal.timeout(10000)});
+      if(!response.ok){res.sendStatus(502);return;}
+      const sub=await response.json(),state=sandboxEntitlement(sub,config.price);
+      if(!state || sub.id!==subscriptionId || sub.metadata?.rentrack_uid!==user.uid){res.sendStatus(403);return;}
+      const db=getFirestore(adminApp,firestoreDatabaseId),hotelRef=db.collection('hotels').doc(hotelId);
+      const map=db.collection('stripe_test_mappings').doc(subscriptionId),snapshot=db.collection('stripe_test_property_state').doc(hotelId);
+      await db.runTransaction(async tx=>{
+        const [h,e,m,s]=await Promise.all([tx.get(hotelRef),tx.get(hotelRef.collection('employees').doc(user.uid)),tx.get(map),tx.get(snapshot)]);
+        if(h.data()?.isDemo!==true || h.data()?.ownerUid!==user.uid || e.data()?.status!=='active' || e.data()?.role!=='hotel_admin')throw new Error('Demo membership required');
+        if(m.exists && (m.data()?.hotelId!==hotelId || m.data()?.uid!==user.uid))throw new Error('Already mapped');
+        if(s.exists && s.data()?.subscriptionId!==subscriptionId)throw new Error('Demo already mapped');
+        if(!m.exists)tx.create(map,{hotelId,uid:user.uid,testMode:true});
+        if(!s.exists || (s.data()?.observedAt?.toMillis() ?? 0)<=observedAt)tx.set(snapshot,{hotelId,subscriptionId,status:state.status,stripeStatus:state.stripeStatus,validUntil:Timestamp.fromMillis(state.validUntilMs),observedAt:Timestamp.fromMillis(observedAt),testMode:true});
+      });
+      res.setHeader('Cache-Control','no-store');res.json({bound:true,testMode:true});
+    }catch{res.sendStatus(503);}
   });
 
   // Privileged Employee Invitation Email Delivery (Hotel Admin Own-Account Gmail OAuth)
