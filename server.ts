@@ -12,6 +12,8 @@ import { GoogleGenAI, ThinkingLevel, Type, type GenerateContentResponse } from '
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { getStorage } from 'firebase-admin/storage';
+import { getFirestore, Timestamp } from 'firebase-admin/firestore';
+import {verifyStripeSignature,sandboxEntitlement} from './server/stripeSync.ts';
 import { RELEASE_ID, readBuildId } from './src/lib/releaseInfo.ts';
 import { isActiveMediaMember, isMediaImage, savePrivateMedia, loadPrivateMedia, hashMediaToken, mediaTokenMatches, MediaAccessDenied, type MediaBackend, type StoredMediaMeta } from './server/privateMedia.ts';
 import {
@@ -397,6 +399,49 @@ async function createApp() {
     res.once('finish', () => report('finished'));
     res.once('close', () => report(res.writableFinished ? 'finished' : 'disconnected'));
     next();
+  });
+  // Raw body must precede JSON parsing. Sandbox records never grant live operational access.
+  app.post('/api/billing/stripe-test-webhook', express.raw({type:'application/json',limit:'256kb'}), async (req,res)=>{
+    const config=testCheckoutConfig(process.env);
+    const secret=process.env.STRIPE_TEST_WEBHOOK_SECRET || '';
+    if(!config || !adminApp || firestoreDatabaseId==='(default)' || !secret.startsWith('whsec_')){res.sendStatus(503);return;}
+    const signature=req.get('stripe-signature') || '';
+    if(!Buffer.isBuffer(req.body) || !verifyStripeSignature(req.body,signature,secret)){res.sendStatus(400);return;}
+    try{
+      const event=JSON.parse(req.body.toString('utf8'));
+      if(event.livemode!==false || !/^evt_[A-Za-z0-9]+$/.test(event.id)){res.sendStatus(400);return;}
+      const object=event.data?.object;
+      const supported=['customer.subscription.created','customer.subscription.updated','customer.subscription.deleted'];
+      if(!supported.includes(event.type)){res.sendStatus(200);return;}
+      const id=object?.id;
+      if(typeof id!=='string' || !/^sub_[A-Za-z0-9]+$/.test(id)){res.sendStatus(400);return;}
+      const db=getFirestore(adminApp,firestoreDatabaseId);
+      const eventRef=db.collection('stripe_test_events').doc(event.id);
+      if((await eventRef.get()).exists){res.sendStatus(200);return;}
+      const mappingRef=db.collection('stripe_test_mappings').doc(id);
+      const mapping=(await mappingRef.get()).data();
+      if(!mapping){res.sendStatus(503);return;}
+      if(typeof mapping.hotelId!=='string' || !VALID_ID_REGEX.test(mapping.hotelId) || typeof mapping.uid!=='string'){res.sendStatus(400);return;}
+      // Retrieve current state rather than trusting delivery order or event snapshots.
+      const response=await fetch('https://api.stripe.com/v1/subscriptions/'+id,{headers:{Authorization:'Bearer '+config.key},signal:AbortSignal.timeout(10000)});
+      if(!response.ok){res.sendStatus(503);return;}
+      const sub=await response.json();
+      const state=sandboxEntitlement(sub,config.price);
+      if(!state || sub.id!==id || sub.metadata?.rentrack_uid!==mapping.uid){res.sendStatus(400);return;}
+      const hotelRef=db.collection('hotels').doc(mapping.hotelId);
+      const employeeRef=hotelRef.collection('employees').doc(mapping.uid);
+      const stateRef=db.collection('stripe_test_property_state').doc(mapping.hotelId);
+      await db.runTransaction(async tx=>{
+        const [seen,latestMapping,hotel,employee,previous]=await Promise.all([tx.get(eventRef),tx.get(mappingRef),tx.get(hotelRef),tx.get(employeeRef),tx.get(stateRef)]);
+        if(seen.exists)return;
+        if(latestMapping.data()?.hotelId!==mapping.hotelId || latestMapping.data()?.uid!==mapping.uid || !hotel.exists || hotel.data()?.isDemo!==true || employee.data()?.status!=='active' || employee.data()?.role!=='hotel_admin')throw new Error('Invalid sandbox mapping');
+        if(previous.exists && previous.data()?.subscriptionId!==id)throw new Error('Sandbox property already mapped');
+        // Keep snapshots isolated from the real entitlement collection.
+        tx.set(stateRef,{hotelId:mapping.hotelId,subscriptionId:id,status:state.status,stripeStatus:state.stripeStatus,validUntil:Timestamp.fromMillis(state.validUntilMs),observedAt:Timestamp.now(),testMode:true});
+        tx.create(eventRef,{subscriptionId:id,processedAt:Timestamp.now(),testMode:true});
+      });
+      res.sendStatus(200);
+    }catch{res.sendStatus(503);}
   });
   app.use(express.json({ limit: '8mb' }));
 
