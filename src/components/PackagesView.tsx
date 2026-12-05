@@ -1,3 +1,4 @@
+import { initialPackageFilters, matchesPackageMetric } from '../lib/dashboardFilters';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -54,7 +55,7 @@ interface PackagesViewProps {
   storageLocations: StorageLocation[];
   employees: EmployeeRecord[];
   openScannerSignal: number;
-  receivedToday?: boolean;
+  dashboardMetric?: string;
   simulateOutage: boolean;
 }
 
@@ -79,17 +80,17 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
   storageLocations,
   employees,
   openScannerSignal,
-  receivedToday = false,
+  dashboardMetric,
   simulateOutage,
 }) => {
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>(receivedToday ? 'all' : 'active');
+  const [statusFilter, setStatusFilter] = useState<string>(initialPackageFilters(dashboardMetric).status);
   const [carrierFilter, setCarrierFilter] = useState<string>('all');
   const [locationFilter, setLocationFilter] = useState<string>('all');
   const [receiverFilter, setReceiverFilter] = useState<string>('all');
   const [dateFilter, setDateFilter] = useState<string>('');
-  const [ageFilter, setAgeFilter] = useState<string>(receivedToday ? 'today' : 'all');
+  const [ageFilter, setAgeFilter] = useState<string>(initialPackageFilters(dashboardMetric).age);
 
   // Scanner / Intake modal state
   const [intakeOpen, setIntakeOpen] = useState(false);
@@ -314,6 +315,8 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
     return packages.filter((p) => {
       if (statusFilter === 'active') {
         if (['Collected', 'Returned to Sender', 'Disposed', 'Donated'].includes(p.status)) return false;
+      } else if (statusFilter === 'pickup') {
+        if (!matchesPackageMetric(p, 'awaiting-pickup', today)) return false;
       } else if (statusFilter !== 'all' && p.status !== statusFilter) {
         return false;
       }
@@ -326,7 +329,8 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
         const [py, pm, pd] = (p.receivedDateKey || today).split('-').map(Number);
         const pkgUtc = Date.UTC(py, (pm || 1) - 1, pd || 1);
         const ageDays = Math.max(0, Math.floor((todayUtc - pkgUtc) / 86400_000));
-        if (ageFilter === 'today' && p.receivedDateKey !== today) return false;
+        if (ageFilter === 'today' && !matchesPackageMetric(p, 'received-today', today)) return false;
+        if (ageFilter === 'collected-today' && !matchesPackageMetric(p, 'collected-today', today)) return false;
         if (ageFilter === '1-3d' && (ageDays < 1 || ageDays > 3)) return false;
         if (ageFilter === '4-7d' && (ageDays < 4 || ageDays > 7)) return false;
         if (ageFilter === '7d+' && ageDays < 7) return false;
@@ -513,7 +517,8 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
           </div>
           <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
             {[
-              { id: 'active', label: 'Awaiting / Active' },
+              { id: 'active', label: 'All Active' },
+              { id: 'pickup', label: 'Awaiting Pickup' },
               { id: 'Collected', label: 'Collected' },
               { id: 'Exception / Investigation', label: 'Exceptions' },
               { id: 'all', label: 'All' },
@@ -521,7 +526,7 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setStatusFilter(tab.id)}
+                onClick={() => { setStatusFilter(tab.id); if (ageFilter === 'collected-today' && tab.id !== 'Collected') setAgeFilter('all'); }}
                 className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap min-h-[36px] ${
                   statusFilter === tab.id
                     ? 'bg-white text-slate-900 shadow-sm'
@@ -592,6 +597,7 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
           >
             <option value="all">Any Age</option>
             <option value="today">Received Today</option>
+            <option value="collected-today">Collected Today</option>
             <option value="1-3d">1–3 Days Old</option>
             <option value="4-7d">4–7 Days Old</option>
             <option value="7d+">7+ Days Old</option>
