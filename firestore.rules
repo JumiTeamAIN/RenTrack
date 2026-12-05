@@ -263,6 +263,24 @@ service cloud.firestore {
         : get(hotelPath(hotelId)).data.signatureRequiredForRelease == false;
     }
 
+    function validPackageTransfer(data, old, hotelId, packageId) {
+      let location = /databases/$(database)/documents/hotels/$(hotelId)/storage_locations/$(data.storageLocationId);
+      return old.id == packageId && old.hotelId == hotelId
+        && isValidRole(employeeRole(hotelId))
+        && !(old.status in ['Collected', 'Returned to Sender', 'Disposed', 'Donated'])
+        && data.status in ['Received', 'Awaiting Pickup', 'Transferred', 'Exception / Investigation']
+        && data.diff(old).affectedKeys().hasOnly(['storageLocationId', 'storageLocationName', 'status', 'notes', 'updatedAt'])
+        && isValidId(data.storageLocationId)
+        && isStringBounded(data.storageLocationName, 1, 120)
+        && (!data.keys().hasAny(['notes']) || isStringBounded(data.notes, 0, 1000))
+        && data.updatedAt == request.time
+        && exists(location)
+        && get(location).data.hotelId == hotelId
+        && get(location).data.id == data.storageLocationId
+        && get(location).data.active == true
+        && get(location).data.name == data.storageLocationName;
+    }
+
     function validPackageRelease(data, old, hotelId, packageId) {
       return old.id == packageId && old.hotelId == hotelId
         && !(old.status in ['Collected', 'Returned to Sender', 'Disposed', 'Donated'])
@@ -941,7 +959,9 @@ service cloud.firestore {
                 && (((incoming().status == 'Collected') && incoming().status != existing().status
               || incoming().diff(existing()).affectedKeys().hasAny(['releasedByUid', 'releasedByName', 'releasedToName', 'releaseVerification', 'releaseSignatureData', 'releasedAt']))
             ? validPackageRelease(incoming(), existing(), hotelId, packageId)
-            : (isValidPackage(incoming(), hotelId, packageId)
+            : ((incoming().diff(existing()).affectedKeys().hasOnly(['storageLocationId', 'storageLocationName', 'status', 'notes', 'updatedAt']))
+              ? validPackageTransfer(incoming(), existing(), hotelId, packageId)
+              : (isValidPackage(incoming(), hotelId, packageId)
           && incoming().id == existing().id
           && incoming().hotelId == existing().hotelId
           && incoming().packageCode == existing().packageCode
@@ -970,7 +990,7 @@ service cloud.firestore {
               )
             )
           )
-            ))));
+            )))));
 
         allow delete: if isValidId(hotelId) && isValidId(packageId) && isDemoOwner(hotelId);
       }
