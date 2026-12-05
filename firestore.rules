@@ -66,6 +66,20 @@ service cloud.firestore {
       return /databases/$(database)/documents/hotels/$(hotelId);
     }
 
+    // Billing policy and entitlement records are trusted-server writes only.
+    // Rollout is opt-in: existing properties are not locked out before migration.
+    function canWriteHotelOperations(hotelId) {
+      let policy = /databases/$(database)/documents/billing_config/access;
+      let grant = /databases/$(database)/documents/hotels/$(hotelId)/billing/access;
+      return (exists(hotelPath(hotelId)) && get(hotelPath(hotelId)).data.isDemo == true)
+        || !exists(policy)
+        || get(policy).data.enforced == false
+        || (exists(grant)
+          && get(grant).data.status in ['pilot','trialing','active','grace']
+          && get(grant).data.validUntil is timestamp
+          && get(grant).data.validUntil > request.time);
+    }
+
     function isActiveEmployee(hotelId) {
       return isEmailVerified()
         && exists(employeePath(hotelId, request.auth.uid))
@@ -91,28 +105,25 @@ service cloud.firestore {
         && get(hotelPath(hotelId)).data.ownerUid == request.auth.uid;
     }
 
+    // Bootstrap only through a trusted Admin SDK / console record; no email-only privilege.
     function isPlatformOwner() {
+      let owner = /databases/$(database)/documents/platform_owners/$(request.auth.uid);
       return isEmailVerified()
-        && (
-          request.auth.token.email.lower() == 'jumi@teamain.org'
-          || (
-            exists(/databases/$(database)/documents/platform_owners/$(request.auth.uid))
-            && get(/databases/$(database)/documents/platform_owners/$(request.auth.uid)).data.status == 'active'
-            && get(/databases/$(database)/documents/platform_owners/$(request.auth.uid)).data.role == 'platform_owner'
-          )
-        );
+        && request.auth.token.email.lower() == 'jumi@teamain.org'
+        && exists(owner)
+        && get(owner).data.uid == request.auth.uid
+        && get(owner).data.email == 'jumi@teamain.org'
+        && get(owner).data.status == 'active'
+        && get(owner).data.role == 'platform_owner';
     }
 
+    // Pre-billing launch: fail closed and require explicit approval for every new live property.
     function isLiveOnboardingAuthorized() {
+      let settings = /databases/$(database)/documents/platform_settings/onboarding;
       return isPlatformOwner()
-        || !exists(/databases/$(database)/documents/platform_settings/onboarding)
-        || (
-          get(/databases/$(database)/documents/platform_settings/onboarding).data.liveOnboardingEnabled == true
-          && (
-            get(/databases/$(database)/documents/platform_settings/onboarding).data.requireAdminApprovalForNewHotels == false
-            || request.auth.token.email.lower() in get(/databases/$(database)/documents/platform_settings/onboarding).data.allowedAdminEmails
-          )
-        );
+        || (exists(settings)
+          && get(settings).data.liveOnboardingEnabled == true
+          && request.auth.token.email.lower() in get(settings).data.allowedAdminEmails);
     }
 
     // -------------------------------------------------------------------------
@@ -725,11 +736,11 @@ service cloud.firestore {
         ])
         && data.id == 'onboarding'
         && data.liveOnboardingEnabled is bool
-        && data.requireAdminApprovalForNewHotels is bool
+        && data.requireAdminApprovalForNewHotels == true
         && data.allowedAdminEmails is list
         && data.allowedAdminEmails.size() <= 50
         && (data.allowedAdminEmails.size() == 0 || data.allowedAdminEmails[0] is string)
-        && data.subscriptionBillingActive is bool
+        && data.subscriptionBillingActive == false
         && data.defaultTrialDays is int
         && data.defaultTrialDays >= 1
         && data.defaultTrialDays <= 365
@@ -819,6 +830,8 @@ service cloud.firestore {
         && isValidId(hotelId)
         && isValidHotel(incoming(), hotelId)
         && incoming().ownerUid == request.auth.uid
+        && ((incoming().isDemo == true && incoming().subscriptionTier == 'professional')
+          || (incoming().isDemo == false && incoming().subscriptionTier == 'trial'))
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
@@ -833,6 +846,8 @@ service cloud.firestore {
         && incoming().id == existing().id
         && incoming().ownerUid == existing().ownerUid
         && incoming().isDemo == existing().isDemo
+        && (incoming().subscriptionTier == existing().subscriptionTier
+          || (isDemoOwner(hotelId) && incoming().subscriptionTier == 'professional'))
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
@@ -854,6 +869,11 @@ service cloud.firestore {
         );
 
       allow delete: if isValidId(hotelId) && isDemoOwner(hotelId);
+
+      match /billing/{billingId} {
+        allow get: if billingId == 'access' && isActiveEmployee(hotelId);
+        allow list, create, update, delete: if false;
+      }
 
       // Employees (Authoritative RBAC Roster)
       match /employees/{employeeUid} {
@@ -880,6 +900,7 @@ service cloud.firestore {
               employeeUid == request.auth.uid
               && incoming().role == 'hotel_admin'
               && incoming().status == 'active'
+              && !exists(hotelPath(hotelId))
               && getAfter(hotelPath(hotelId)).data.ownerUid == request.auth.uid
             )
             // Case 2: Accepting a valid, non-expired pending invite for the verified user email
@@ -1005,14 +1026,16 @@ service cloud.firestore {
           && get(employeePath(hotelId, request.auth.uid)).data.status == 'active'
           && resource.data.hotelId == hotelId;
 
-        allow create: if isValidId(hotelId)
+        allow create: if canWriteHotelOperations(hotelId)
+          && isValidId(hotelId)
           && isValidId(locationId)
           && isHotelAdmin(hotelId)
           && isValidStorageLocation(incoming(), hotelId, locationId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
 
-        allow update: if isValidId(hotelId)
+        allow update: if canWriteHotelOperations(hotelId)
+          && isValidId(hotelId)
           && isValidId(locationId)
           && isHotelAdmin(hotelId)
           && isValidStorageLocation(incoming(), hotelId, locationId)
@@ -1033,7 +1056,8 @@ service cloud.firestore {
           && get(employeePath(hotelId, request.auth.uid)).data.status == 'active'
           && resource.data.hotelId == hotelId;
 
-        allow create: if isValidId(hotelId)
+        allow create: if canWriteHotelOperations(hotelId)
+          && isValidId(hotelId)
           && isValidId(packageId)
           && isActiveEmployee(hotelId)
           && isValidPackage(incoming(), hotelId, packageId)
@@ -1043,7 +1067,8 @@ service cloud.firestore {
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
 
-        allow update: if isValidId(hotelId)
+        allow update: if canWriteHotelOperations(hotelId)
+          && isValidId(hotelId)
           && isValidId(packageId)
           && isActiveEmployee(hotelId)
           && (incoming().diff(existing()).affectedKeys().hasAny(['correctionAuditId'])
@@ -1106,7 +1131,8 @@ service cloud.firestore {
           && get(employeePath(hotelId, request.auth.uid)).data.status == 'active'
           && resource.data.hotelId == hotelId;
 
-        allow create: if isValidId(hotelId)
+        allow create: if canWriteHotelOperations(hotelId)
+          && isValidId(hotelId)
           && isValidId(itemId)
           && isActiveEmployee(hotelId)
           && isValidLostFoundIntake(incoming(), hotelId, itemId)
@@ -1114,7 +1140,8 @@ service cloud.firestore {
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
 
-        allow update: if isValidId(hotelId)
+        allow update: if canWriteHotelOperations(hotelId)
+          && isValidId(hotelId)
           && isValidId(itemId)
           && isActiveEmployee(hotelId)
           && ((incoming().status in ['Donated', 'Disposed'] && incoming().status != existing().status)
@@ -1189,7 +1216,8 @@ service cloud.firestore {
           && get(employeePath(hotelId, request.auth.uid)).data.status == 'active'
           && resource.data.hotelId == hotelId;
 
-        allow create: if isValidId(hotelId)
+        allow create: if canWriteHotelOperations(hotelId)
+          && isValidId(hotelId)
           && isValidId(claimId)
           && isActiveEmployee(hotelId)
           && isValidGuestClaim(incoming(), hotelId, claimId)
@@ -1199,7 +1227,8 @@ service cloud.firestore {
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
 
-        allow update: if isValidId(hotelId)
+        allow update: if canWriteHotelOperations(hotelId)
+          && isValidId(hotelId)
           && isValidId(claimId)
           && isActiveEmployee(hotelId)
           && isValidGuestClaim(incoming(), hotelId, claimId)
@@ -1234,7 +1263,8 @@ service cloud.firestore {
           && get(employeePath(hotelId, request.auth.uid)).data.status == 'active'
           && resource.data.hotelId == hotelId;
 
-        allow create: if isValidId(hotelId)
+        allow create: if canWriteHotelOperations(hotelId)
+          && isValidId(hotelId)
           && isValidId(logId)
           && isActiveEmployee(hotelId)
           && isValidAuditLog(incoming(), hotelId, logId)
@@ -1242,7 +1272,8 @@ service cloud.firestore {
           && incoming().actorRole == employeeRole(hotelId)
           && incoming().createdAt == request.time;
 
-        allow update: if false;
+        allow update: if canWriteHotelOperations(hotelId)
+          && false;
         allow delete: if isValidId(hotelId) && isValidId(logId) && isDemoOwner(hotelId);
       }
     }
@@ -1250,6 +1281,11 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     // Platform Governance & Onboarding Authorization (Platform Owner Only Writes)
     // -------------------------------------------------------------------------
+    match /billing_config/{settingId} {
+      allow get: if settingId == 'access' && isEmailVerified();
+      allow list, create, update, delete: if false;
+    }
+
     match /platform_settings/{settingId} {
       allow get: if isEmailVerified() && settingId == 'onboarding';
       allow list: if false;
@@ -1277,20 +1313,7 @@ service cloud.firestore {
       allow list: if isEmailVerified()
         && isPlatformOwner()
         && resource.data.role == 'platform_owner';
-      allow create: if isPlatformOwner()
-        && isValidId(ownerUid)
-        && isValidPlatformOwner(incoming(), ownerUid)
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-      allow update: if isPlatformOwner()
-        && isValidId(ownerUid)
-        && isValidPlatformOwner(incoming(), ownerUid)
-        && incoming().uid == existing().uid
-        && incoming().email == existing().email
-        && incoming().role == existing().role
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'status', 'grantedByUid', 'updatedAt']);
+      allow create, update: if false;
       allow delete: if false;
     }
   }

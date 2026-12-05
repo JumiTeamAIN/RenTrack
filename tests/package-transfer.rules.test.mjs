@@ -21,9 +21,9 @@ beforeEach(async()=>{
  await adminDb.doc('hotels/'+hotel+'/packages/'+pkg).set({id:pkg,hotelId:hotel,status:'Awaiting Pickup',storageLocationId:'old',storageLocationName:'Old',legacyField:true});
  await adminDb.doc('hotels/'+other+'/packages/'+pkg).set({id:pkg,hotelId:other,status:'Awaiting Pickup'});
 });
-const dbFor=(uid,verified=true)=>{
+const dbFor=(uid,verified=true,email=uid+'@example.com')=>{
  const app=initializeApp({projectId,apiKey:'fake-emulator-key',appId:'test-app'},'client-'+clients.length);
- const db=getFirestore(app);connectFirestoreEmulator(db,host,Number(port),{mockUserToken:{sub:uid,email:uid+'@example.com',email_verified:verified,firebase:{sign_in_provider:'password',identities:{}}}});clients.push([app,db]);return db;
+ const db=getFirestore(app);connectFirestoreEmulator(db,host,Number(port),{mockUserToken:{sub:uid,email,email_verified:verified,firebase:{sign_in_provider:'password',identities:{}}}});clients.push([app,db]);return db;
 };
 const denied=p=>assert.rejects(p,e=>e?.code==='permission-denied');
 const update=(overrides={})=>({storageLocationId:loc,storageLocationName:'Storage Room',status:'Awaiting Pickup',notes:'test',updatedAt:serverTimestamp(),...overrides});
@@ -81,4 +81,81 @@ for (const [label,role,mode,allowed,omitAudit,omitItem] of [
  if(!omitAudit)batch.set(doc(db,'hotels',hotel,'audit_logs',audit),{id:audit,hotelId:hotel,entityType:'guest_claim',entityId:id,action:mode==='reopen'?'claim_reopened':'claim_unlinked',actorUid:role,actorName:role,actorRole:role==='admin'?'hotel_admin':role,actorDepartment:'Front Desk',summary:'Documented reason',createdAt:serverTimestamp()});
  if(allowed){await batch.commit();assert.equal((await adminDb.doc('hotels/'+hotel+'/guest_claims/'+id).get()).data().claimStatus,'Open');if(mode==='unlink')assert.equal((await adminDb.doc('hotels/'+hotel+'/lost_found/'+item).get()).data().linkedClaimId,undefined);}
  else await denied(batch.commit());
+});
+
+for(const [label,settings,email,allowed] of [
+ ['missing settings',null,'new@example.com',false],
+ ['closed onboarding',{liveOnboardingEnabled:false,allowedAdminEmails:['new@example.com']},'new@example.com',false],
+ ['legacy open settings',{liveOnboardingEnabled:true,requireAdminApprovalForNewHotels:false,allowedAdminEmails:[]},'new@example.com',false],
+ ['approved pilot',{liveOnboardingEnabled:true,requireAdminApprovalForNewHotels:true,allowedAdminEmails:['new@example.com']},'new@example.com',true],
+]) test('commercial gate '+label,async()=>{
+ const uid='new',id='htl_commercial_test',settingsRef=adminDb.doc('platform_settings/onboarding');
+ await adminDb.doc('hotels/'+id+'/employees/'+uid).delete();
+ await adminDb.doc('hotels/'+id).delete();
+ if(settings) await settingsRef.set(settings);else await settingsRef.delete();
+ const db=dbFor(uid),batch=writeBatch(db);
+ batch.set(doc(db,'hotels',id),{id,name:'QA Hotel',address:'',timezone:'America/New_York',brandColor:'#0A192F',isDemo:false,ownerUid:uid,departments:['Front Desk'],itemCategories:['Other'],defaultRetentionDays:90,categoryRetentionDays:{},signatureRequiredForRelease:true,notificationEmailEnabled:false,aiModel:'gemini-4-hydrogen',aiMonthlyLimit:1000,aiEnabled:true,aiUsageMonthKey:'2026-12',aiUsageCount:0,subscriptionTier:'trial',createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+ batch.set(doc(db,'hotels',id,'employees',uid),{uid,hotelId:id,email,displayName:'QA Admin',role:'hotel_admin',department:'Front Desk',status:'active',createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+ if(allowed)await batch.commit();else await denied(batch.commit());
+});
+test('hotel administrator cannot self-upgrade subscription tier',async()=>{
+ const id='htl_commercial_test';
+ const prior=await adminDb.doc('hotels/'+id).get();
+ assert.equal(prior.exists,true);
+ await adminDb.doc('hotels/'+id+'/employees/admin').set({uid:'admin',hotelId:id,role:'hotel_admin',status:'active'});
+ await denied(updateDoc(doc(dbFor('admin'),'hotels',id),{subscriptionTier:'enterprise',updatedAt:serverTimestamp()}));
+});
+
+for(const [label,policy,grant,allowed] of [
+ ['rollout disabled',false,null,true],
+ ['missing grant',true,null,false],
+ ['active pilot',true,{status:'pilot',validUntil:new Date(Date.now()+86400000)},true],
+ ['expired trial',true,{status:'trialing',validUntil:new Date(Date.now()-86400000)},false],
+ ['cancelled',true,{status:'cancelled',validUntil:new Date(Date.now()+86400000)},false],
+ ['grace period',true,{status:'grace',validUntil:new Date(Date.now()+86400000)},true],
+])test('billing access '+label,async()=>{
+ const config=adminDb.doc('billing_config/access'), access=adminDb.doc('hotels/'+hotel+'/billing/access');
+ await config.set({enforced:policy});if(grant)await access.set(grant);else await access.delete();
+ try{const db=dbFor('associate');const operation=updateDoc(ref(db),update());if(allowed)await operation;else await denied(operation);}
+ finally{await config.delete();await access.delete();}
+});
+test('client cannot grant own subscription access',async()=>{
+ const db=dbFor('admin'),batch=writeBatch(db);
+ batch.set(doc(db,'hotels',hotel,'billing','access'),{status:'active',validUntil:new Date(Date.now()+86400000)});
+ await denied(batch.commit());
+});
+
+test('new verified user can provision isolated professional-tier demo with live onboarding closed',async()=>{
+ const uid='demoqa',id='demo_'+uid;
+ await adminDb.doc('platform_settings/onboarding').delete();
+ await adminDb.doc('hotels/'+id+'/employees/'+uid).delete();
+ await adminDb.doc('hotels/'+id).delete();
+ const db=dbFor(uid),batch=writeBatch(db);
+ batch.set(doc(db,'hotels',id),{id,name:'QA Demo',address:'',timezone:'America/New_York',brandColor:'#0A192F',isDemo:true,ownerUid:uid,departments:['Front Desk'],itemCategories:['Other'],defaultRetentionDays:90,categoryRetentionDays:{},signatureRequiredForRelease:true,notificationEmailEnabled:false,aiModel:'gemini-4-hydrogen',aiMonthlyLimit:1000,aiEnabled:true,aiUsageMonthKey:'2026-12',aiUsageCount:0,subscriptionTier:'professional',createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+ batch.set(doc(db,'hotels',id,'employees',uid),{uid,hotelId:id,email:uid+'@example.com',displayName:'QA Demo',role:'hotel_admin',department:'Front Desk',status:'active',createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+ await batch.commit();
+ assert.equal((await adminDb.doc('hotels/'+id).get()).data().isDemo,true);
+});
+test('existing live property owner cannot recreate missing membership via bootstrap',async()=>{
+ const uid='formerowner',id='htl_existing_owner';
+ await adminDb.doc('hotels/'+id).set({id,ownerUid:uid,isDemo:false});
+ await adminDb.doc('hotels/'+id+'/employees/'+uid).delete();
+ const db=dbFor(uid);await denied(writeBatch(db).set(doc(db,'hotels',id,'employees',uid),{uid,hotelId:id,email:uid+'@example.com',displayName:'Former Owner',role:'hotel_admin',department:'Management',status:'active',createdAt:serverTimestamp(),updatedAt:serverTimestamp()}).commit());
+});
+
+test('platform owner email alone cannot change governance or create owner record',async()=>{
+ const uid='platformqa',db=dbFor(uid,true,'jumi@teamain.org');
+ const owner=adminDb.doc('platform_owners/'+uid);
+ await owner.delete();
+ const data={uid,email:'jumi@teamain.org',displayName:'QA Owner',role:'platform_owner',status:'active'};
+ await denied(writeBatch(db).set(doc(db,'platform_owners',uid),{...data,createdAt:serverTimestamp(),updatedAt:serverTimestamp()}).commit());
+ const settings={id:'onboarding',liveOnboardingEnabled:false,requireAdminApprovalForNewHotels:true,allowedAdminEmails:[],subscriptionBillingActive:false,defaultTrialDays:14,updatedByUid:uid,updatedAt:serverTimestamp()};
+ await denied(writeBatch(db).set(doc(db,'platform_settings','onboarding'),settings).commit());
+ await owner.set(data);
+ try{
+  await writeBatch(db).set(doc(db,'platform_settings','onboarding'),settings).commit();
+  await denied(writeBatch(db).set(doc(db,'platform_owners','otherowner'),{...data,uid:'otherowner',createdAt:serverTimestamp(),updatedAt:serverTimestamp()}).commit());
+  await owner.update({status:'deactivated'});
+  await denied(writeBatch(db).set(doc(db,'platform_settings','onboarding'),{...settings,liveOnboardingEnabled:true,updatedAt:serverTimestamp()}).commit());
+ }finally{await owner.delete();await adminDb.doc('platform_settings/onboarding').delete();}
 });

@@ -1,0 +1,13 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHmac} from 'node:crypto';
+import {verifyStripeSignature,sandboxEntitlement} from '../server/stripeSync.ts';
+const now=1800000000000,t=now/1000,secret='whsec_example',body=Buffer.from('{"id":"evt_example"}');
+const sig=createHmac('sha256',secret).update(t+'.').update(body).digest('hex');
+test('valid signature and rotation signatures',()=>assert.equal(verifyStripeSignature(body,'t='+t+',v1='+('0'.repeat(64))+',v1='+sig,secret,now),true));
+test('modified payload and stale replay denied',()=>{assert.equal(verifyStripeSignature(Buffer.from('{}'),'t='+t+',v1='+sig,secret,now),false);assert.equal(verifyStripeSignature(body,'t='+t+',v1='+sig,secret,now+301000),false);});
+test('duplicate timestamp rejected',()=>assert.equal(verifyStripeSignature(body,'t='+t+',t='+t+',v1='+sig,secret,now),false));
+const sub={livemode:false,metadata:{environment:'test'},status:'active',items:{data:[{price:{id:'price_example'},quantity:1,current_period_end:t+3600}]}};
+test('active and trial subscriptions bounded by expiry',()=>{assert.equal(sandboxEntitlement(sub,'price_example',now)?.status,'active');assert.equal(sandboxEntitlement({...sub,status:'trialing',trial_end:t+60},'price_example',now)?.validUntilMs,now+60000);});
+test('expired and failed payment subscriptions inactive',()=>{assert.equal(sandboxEntitlement({...sub,status:'past_due'},'price_example',now)?.status,'inactive');assert.equal(sandboxEntitlement(sub,'price_example',now+3601000)?.status,'inactive');});
+test('live subscriptions and wrong price rejected',()=>{assert.equal(sandboxEntitlement({...sub,livemode:true},'price_example',now),null);assert.equal(sandboxEntitlement(sub,'price_wrong',now),null);});

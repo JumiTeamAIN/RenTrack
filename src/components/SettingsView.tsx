@@ -1674,7 +1674,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
                 <div className="font-semibold text-slate-900">3. Manager</div>
                 <div className="text-slate-600">
-                  Approves item dispositions, performs record corrections, and reviews property analytics.
+                  Performs authorized record corrections, oversees dispositions, and reviews property analytics.
                 </div>
               </div>
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
@@ -1704,12 +1704,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <label className="flex items-start gap-2.5 text-xs font-medium text-slate-800 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={requireAdminApproval}
-                  onChange={(e) => setRequireAdminApproval(e.target.checked)}
+                  checked={true}
+                  disabled
                   className="w-4 h-4 rounded border-slate-300 mt-0.5"
                 />
                 <span>
-                  Require Platform Owner pre-approval allowlist for new live Hotel Administrators
+                  Platform Owner preapproval required for every new live property (locked until billing integration is complete)
                 </span>
               </label>
 
@@ -1751,11 +1751,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <label className="flex items-center gap-2.5 text-xs font-medium text-slate-800 pt-4 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={subscriptionBillingActive}
-                    onChange={(e) => setSubscriptionBillingActive(e.target.checked)}
+                    checked={false}
+                    disabled
                     className="w-4 h-4 rounded border-slate-300"
                   />
-                  <span>Commercial subscription billing active</span>
+                  <span>Commercial billing not connected — activation unavailable</span>
                 </label>
               </div>
 

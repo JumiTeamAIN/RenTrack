@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import {testCheckoutConfig,createTestCheckout} from './server/testCheckout.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +12,8 @@ import { GoogleGenAI, ThinkingLevel, Type, type GenerateContentResponse } from '
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { getStorage } from 'firebase-admin/storage';
+import { getFirestore, Timestamp, FieldValue } from 'firebase-admin/firestore';
+import {verifyStripeSignature,sandboxEntitlement} from './server/stripeSync.ts';
 import { RELEASE_ID, readBuildId } from './src/lib/releaseInfo.ts';
 import { isActiveMediaMember, isMediaImage, savePrivateMedia, loadPrivateMedia, hashMediaToken, mediaTokenMatches, MediaAccessDenied, type MediaBackend, type StoredMediaMeta } from './server/privateMedia.ts';
 import {
@@ -358,6 +361,23 @@ async function authorizeMediaMember(req: AuthenticatedRequest, res: Response, ho
 // -----------------------------------------------------------------------------
 // Express App Setup
 // -----------------------------------------------------------------------------
+async function authorizePaidOperation(req: AuthenticatedRequest,res: Response,hotelId:string):Promise<boolean>{
+  if(!(await authorizeMediaMember(req,res,hotelId)))return false;
+  try{
+    const token=req.authToken!;
+    const hotel=await fetchFirestoreDocumentWithCallerToken(['hotels',hotelId],token);
+    if(!hotel.ok){res.status(403).json({error:'Property unavailable.'});return false;}
+    if(hotel.data.isDemo===true)return true;
+    const policy=await fetchFirestoreDocumentWithCallerToken(['billing_config','access'],token);
+    if(!policy.ok && policy.status===404)return true;
+    if(!policy.ok){res.status(503).json({error:'Unable to verify billing policy.'});return false;}
+    if(policy.data.enforced===false)return true;
+    const grant=await fetchFirestoreDocumentWithCallerToken(['hotels',hotelId,'billing','access'],token);
+    if(grant.ok && ['pilot','trialing','active','grace'].includes(String(grant.data.status)) && typeof grant.data.validUntil==='string' && Date.parse(grant.data.validUntil)>Date.now())return true;
+    res.status(403).json({error:'Property subscription or pilot access is inactive. Contact your hotel administrator.',code:'BILLING_ACCESS_REQUIRED'});return false;
+  }catch{res.status(503).json({error:'Unable to verify property billing access.'});return false;}
+}
+
 async function createApp() {
   const app = express();
   app.disable('x-powered-by');
@@ -379,6 +399,51 @@ async function createApp() {
     res.once('finish', () => report('finished'));
     res.once('close', () => report(res.writableFinished ? 'finished' : 'disconnected'));
     next();
+  });
+  // Raw body must precede JSON parsing. Sandbox records never grant live operational access.
+  app.post('/api/billing/stripe-test-webhook', express.raw({type:'application/json',limit:'256kb'}), async (req,res)=>{
+    const config=testCheckoutConfig(process.env);
+    const secret=process.env.STRIPE_TEST_WEBHOOK_SECRET || '';
+    if(!config || !adminApp || firestoreDatabaseId==='(default)' || !secret.startsWith('whsec_')){res.sendStatus(503);return;}
+    const signature=req.get('stripe-signature') || '';
+    if(!Buffer.isBuffer(req.body) || !verifyStripeSignature(req.body,signature,secret)){res.sendStatus(400);return;}
+    try{
+      const event=JSON.parse(req.body.toString('utf8'));
+      if(event.livemode!==false || !/^evt_[A-Za-z0-9]+$/.test(event.id)){res.sendStatus(400);return;}
+      const object=event.data?.object;
+      const supported=['customer.subscription.created','customer.subscription.updated','customer.subscription.deleted'];
+      if(!supported.includes(event.type)){res.sendStatus(200);return;}
+      const id=object?.id;
+      if(typeof id!=='string' || !/^sub_[A-Za-z0-9]+$/.test(id)){res.sendStatus(400);return;}
+      const db=getFirestore(adminApp,firestoreDatabaseId);
+      const eventRef=db.collection('stripe_test_events').doc(event.id);
+      if((await eventRef.get()).exists){res.sendStatus(200);return;}
+      const mappingRef=db.collection('stripe_test_mappings').doc(id);
+      const mapping=(await mappingRef.get()).data();
+      if(!mapping){res.sendStatus(503);return;}
+      if(typeof mapping.hotelId!=='string' || !VALID_ID_REGEX.test(mapping.hotelId) || typeof mapping.uid!=='string'){res.sendStatus(400);return;}
+      const observedAt=Date.now();
+      // Retrieve current state rather than trusting delivery order or event snapshots.
+      const response=await fetch('https://api.stripe.com/v1/subscriptions/'+id,{headers:{Authorization:'Bearer '+config.key},signal:AbortSignal.timeout(10000)});
+      if(!response.ok){res.sendStatus(503);return;}
+      const sub=await response.json();
+      const state=sandboxEntitlement(sub,config.price);
+      if(!state || sub.id!==id || sub.metadata?.rentrack_uid!==mapping.uid){res.sendStatus(400);return;}
+      const hotelRef=db.collection('hotels').doc(mapping.hotelId);
+      const employeeRef=hotelRef.collection('employees').doc(mapping.uid);
+      const stateRef=db.collection('stripe_test_property_state').doc(mapping.hotelId);
+      await db.runTransaction(async tx=>{
+        const [seen,latestMapping,hotel,employee,previous]=await Promise.all([tx.get(eventRef),tx.get(mappingRef),tx.get(hotelRef),tx.get(employeeRef),tx.get(stateRef)]);
+        if(seen.exists)return;
+        if(latestMapping.data()?.hotelId!==mapping.hotelId || latestMapping.data()?.uid!==mapping.uid || !hotel.exists || hotel.data()?.isDemo!==true || employee.data()?.status!=='active' || employee.data()?.role!=='hotel_admin')throw new Error('Invalid sandbox mapping');
+        if(previous.exists && previous.data()?.subscriptionId!==id)throw new Error('Sandbox property already mapped');
+        if(previous.exists && (previous.data()?.observedAt?.toMillis() ?? 0)>observedAt){tx.create(eventRef,{subscriptionId:id,processedAt:Timestamp.now(),testMode:true});return;}
+        // Keep snapshots isolated from the real entitlement collection.
+        tx.set(stateRef,{hotelId:mapping.hotelId,subscriptionId:id,status:state.status,stripeStatus:state.stripeStatus,validUntil:Timestamp.fromMillis(state.validUntilMs),observedAt:Timestamp.fromMillis(observedAt),testMode:true});
+        tx.create(eventRef,{subscriptionId:id,processedAt:Timestamp.now(),testMode:true});
+      });
+      res.sendStatus(200);
+    }catch{res.sendStatus(503);}
   });
   app.use(express.json({ limit: '8mb' }));
 
@@ -425,6 +490,186 @@ async function createApp() {
       defaultModel: DEFAULT_AI_MODEL,
       supportedModels: Array.from(ALLOWED_MODELS),
     });
+  });
+
+  // Owner-only sandbox checkout; no entitlement is issued by this endpoint.
+  app.post('/api/billing/test-checkout', requireFirebaseAuth, async (req: AuthenticatedRequest,res) => {
+    const config=testCheckoutConfig(process.env);
+    if(!config){res.status(503).json({error:'Test checkout disabled.'});return;}
+    const user=req.authUser;
+    if(!user || user.email?.toLowerCase()!=='jumi@teamain.org'){res.status(403).json({error:'Platform owner testing only.'});return;}
+    const attempt=req.body?.attempt;
+    if(typeof attempt!=='string' || !/^[a-f0-9-]{36}$/.test(attempt)){res.status(400).json({error:'Invalid checkout attempt.'});return;}
+    if(!checkRateLimit('billing-test:'+user.uid,5,60000)){res.status(429).json({error:'Try again later.'});return;}
+    try{const url=await createTestCheckout(config,user.uid,user.email!,attempt);res.setHeader('Cache-Control','no-store');res.json({url,testMode:true});}
+    catch{res.status(502).json({error:'Test checkout unavailable. Verify sandbox configuration.'});}
+  });
+
+  // Match Firestore governance to the server-pinned UID; revoking the owner record disables platform APIs.
+  async function hasTrustedPlatformOwner(uid:string):Promise<boolean>{
+    if(!adminApp || firestoreDatabaseId==='(default)' || uid!==(process.env.RENTRACK_PLATFORM_OWNER_UID||'').trim())return false;
+    const record=(await getFirestore(adminApp,firestoreDatabaseId).collection('platform_owners').doc(uid).get()).data();
+    return record?.uid===uid && record?.email==='jumi@teamain.org' && record?.status==='active' && record?.role==='platform_owner';
+  }
+
+  // Platform support directory: never return operational guest records or credentials.
+  app.get('/api/platform/properties',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
+    res.setHeader('Cache-Control','no-store');
+    const user=req.authUser;
+    const ownerUid=(process.env.RENTRACK_PLATFORM_OWNER_UID || '').trim();
+    if(!ownerUid || !adminApp || firestoreDatabaseId==='(default)'){res.status(503).json({error:'Platform directory is not configured.'});return;}
+    if(!user || user.uid!==ownerUid || user.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
+    if(!checkRateLimit('platform-directory:'+user.uid,20,60000)){res.sendStatus(429);return;}
+    const cursor=req.query.cursor;
+    if(cursor!==undefined && (typeof cursor!=='string' || !VALID_ID_REGEX.test(cursor))){res.sendStatus(400);return;}
+    try{
+      // Require a fresh, non-revoked identity token for cross-property support access.
+      const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
+      if(!(await hasTrustedPlatformOwner(verified.uid))){res.sendStatus(403);return;}
+      if(verified.uid!==ownerUid || !verified.email_verified || verified.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
+      const db=getFirestore(adminApp,firestoreDatabaseId);
+      let query=db.collection('hotels').orderBy('__name__').limit(26);
+      if(typeof cursor==='string')query=query.startAfter(cursor);
+      const page=await query.get();
+      const properties=await Promise.all(page.docs.slice(0,25).map(async h=>{
+        const data=h.data();
+        const [owner,access]=await Promise.all([
+          typeof data.ownerUid==='string' && VALID_ID_REGEX.test(data.ownerUid)?h.ref.collection('employees').doc(data.ownerUid).get():Promise.resolve(null),
+          h.ref.collection('billing').doc('access').get()
+        ]);
+        const e=owner?.data(),b=access.data();
+        const until=b?.validUntil?.toMillis?.();
+        const valid=typeof until==='number' && Number.isFinite(until);
+        const status=data.isDemo===true?'demo':!b?'unassigned':valid && until>Date.now() && ['pilot','trialing','active','grace'].includes(b.status)?b.status:'inactive';
+        return {id:h.id,name:typeof data.name==='string'?data.name.slice(0,140):'Unnamed property',isDemo:data.isDemo===true,ownerName:typeof e?.displayName==='string'?e.displayName.slice(0,120):null,ownerEmail:typeof e?.email==='string'?e.email.slice(0,254):null,ownerStatus:e?.status==='active'?'active':e?.status==='deactivated'?'deactivated':'unverified',billingStatus:status,validUntil:valid?new Date(until).toISOString():null,aiUsageCount:Number.isFinite(data.aiUsageCount)?data.aiUsageCount:null,aiMonthlyLimit:Number.isFinite(data.aiMonthlyLimit)?data.aiMonthlyLimit:null};
+      }));
+      res.json({properties,nextCursor:page.size>25?properties[properties.length-1].id:null});
+    }catch{res.status(503).json({error:'Unable to read platform directory. Verify service-account permissions and owner configuration.'});}
+  });
+
+  // Recovery is disabled until strong authentication and support procedures are configured.
+  app.post('/api/platform/recover-property',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
+    res.setHeader('Cache-Control','no-store');
+    const ownerUid=(process.env.RENTRACK_PLATFORM_OWNER_UID||'').trim();
+    if(process.env.RENTRACK_PLATFORM_RECOVERY_ENABLED!=='true'||!ownerUid||!adminApp||firestoreDatabaseId==='(default)'){res.status(503).json({error:'Property recovery is not enabled.'});return;}
+    const actor=req.authUser;
+    if(!actor||actor.uid!==ownerUid||actor.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
+    if(!checkRateLimit('platform-recovery:'+actor.uid,5,60000)){res.sendStatus(429);return;}
+    const {hotelId,targetEmail,expectedOwnerEmail,action,previousAccess,reason,authorizationReference,confirmation}=req.body||{};
+    if(typeof hotelId!=='string'||!VALID_ID_REGEX.test(hotelId)||confirmation!==hotelId||typeof targetEmail!=='string'||targetEmail.length>254||!/^\S+@\S+\.\S+$/.test(targetEmail)||typeof expectedOwnerEmail!=='string'||expectedOwnerEmail.length>254||!['transfer','restore'].includes(action)||!['deactivate','manager','associate','keep'].includes(previousAccess)||typeof reason!=='string'||reason.trim().length<10||reason.length>500||typeof authorizationReference!=='string'||authorizationReference.trim().length<5||authorizationReference.length>200){res.status(400).json({error:'Complete all recovery fields and confirm the property ID.'});return;}
+    try{
+      const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
+      if(!(await hasTrustedPlatformOwner(verified.uid))){res.sendStatus(403);return;}
+      if(verified.uid!==ownerUid||!verified.email_verified||verified.email?.toLowerCase()!=='jumi@teamain.org'||!verified.firebase?.sign_in_second_factor||Date.now()/1000-verified.auth_time>300){res.status(403).json({error:'Sign in again using multifactor authentication before recovery.'});return;}
+      const target=await getAuth(adminApp).getUserByEmail(targetEmail.trim().toLowerCase());
+      if(target.disabled||!target.emailVerified||!target.email||!VALID_ID_REGEX.test(target.uid)){res.status(400).json({error:'Replacement administrator must have an enabled, verified RenTrack account.'});return;}
+      const db=getFirestore(adminApp,firestoreDatabaseId),hotelRef=db.collection('hotels').doc(hotelId),auditRef=db.collection('platform_audit_logs').doc();
+      await db.runTransaction(async tx=>{
+        const hotel=await tx.get(hotelRef),h=hotel.data();
+        if(!h||h.isDemo!==false||typeof h.ownerUid!=='string'||!VALID_ID_REGEX.test(h.ownerUid))throw new Error('Property unavailable');
+        const oldRef=hotelRef.collection('employees').doc(h.ownerUid),targetRef=hotelRef.collection('employees').doc(target.uid);
+        const oldMembership=db.collection('users').doc(h.ownerUid).collection('memberships').doc(hotelId);
+        const targetMembership=db.collection('users').doc(target.uid).collection('memberships').doc(hotelId);
+        const [oldSnap,targetSnap,oldMember,newMember,profile]=await Promise.all([tx.get(oldRef),tx.get(targetRef),tx.get(oldMembership),tx.get(targetMembership),tx.get(db.collection('users').doc(target.uid))]);
+        const old=oldSnap.data(),existing=targetSnap.data();
+        if(typeof old?.email!=='string'||old.email.toLowerCase()!==expectedOwnerEmail.trim().toLowerCase())throw new Error('Owner changed; refresh directory');
+        if(!profile.exists||profile.data()?.email?.toLowerCase()!==target.email!.toLowerCase())throw new Error('Target must complete RenTrack registration');
+        if(action==='restore'&&target.uid!==h.ownerUid)throw new Error('Restore requires current owner');
+        if(action==='transfer'&&target.uid===h.ownerUid)throw new Error('Use restore for current owner');
+        const now=FieldValue.serverTimestamp(),department=existing?.department||'Management',name=(target.displayName||existing?.displayName||target.email!).slice(0,120);
+        tx.set(targetRef,{uid:target.uid,hotelId,email:target.email!.toLowerCase(),displayName:name,role:'hotel_admin',department,status:'active',createdAt:existing?.createdAt||now,updatedAt:now});
+        tx.set(targetMembership,{hotelId,hotelName:h.name,role:'hotel_admin',department,status:'active',isDemo:false,joinedAt:newMember.data()?.joinedAt||now});
+        if(action==='transfer'){
+          const role=previousAccess==='keep'||previousAccess==='deactivate'?'hotel_admin':previousAccess,status=previousAccess==='deactivate'?'deactivated':'active';
+          tx.update(oldRef,{role,status,deactivatedAt:status==='deactivated'?now:FieldValue.delete(),updatedAt:now});
+          if(oldMember.exists)tx.update(oldMembership,{role,status});
+          tx.update(hotelRef,{ownerUid:target.uid,updatedAt:now});
+        }
+        tx.create(auditRef,{id:auditRef.id,hotelId,action,actorUid:actor.uid,previousOwnerUid:h.ownerUid,targetUid:target.uid,previousAccess,reason:reason.trim(),authorizationReference:authorizationReference.trim(),createdAt:now});
+      });
+      res.json({completed:true});
+    }catch{res.status(409).json({error:'Recovery not completed. Verify property ownership, target registration, recent MFA and service permissions, then refresh.'});}
+  });
+
+  // Platform audit metadata only; never expose operational guest records.
+  app.get('/api/platform/audit',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
+    res.setHeader('Cache-Control','no-store');
+    const uid=(process.env.RENTRACK_PLATFORM_OWNER_UID||'').trim(),actor=req.authUser;
+    if(!uid||!adminApp||firestoreDatabaseId==='(default)'){res.sendStatus(503);return;}
+    if(!actor||actor.uid!==uid||actor.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
+    if(!checkRateLimit('platform-audit:'+uid,20,60000)){res.sendStatus(429);return;}
+    try{
+      const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
+      if(!(await hasTrustedPlatformOwner(verified.uid))){res.sendStatus(403);return;}
+      if(verified.uid!==uid||!verified.email_verified||verified.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
+      const db=getFirestore(adminApp,firestoreDatabaseId),cursor=req.query.cursor;
+      let query=db.collection('platform_audit_logs').orderBy('createdAt','desc').orderBy('__name__','desc').limit(26);
+      if(cursor!==undefined){
+        if(typeof cursor!=='string'||!VALID_ID_REGEX.test(cursor)){res.sendStatus(400);return;}
+        const doc=await db.collection('platform_audit_logs').doc(cursor).get();
+        if(!doc.exists){res.sendStatus(400);return;}
+        query=query.startAfter(doc);
+      }
+      const page=await query.get();
+      const entries=page.docs.slice(0,25).map(d=>{const v=d.data();return {id:d.id,hotelId:v.hotelId,action:v.action,actorUid:v.actorUid,reason:v.reason,authorizationReference:v.authorizationReference,createdAt:v.createdAt?.toDate?.()?.toISOString()||null};});
+      res.json({entries,nextCursor:page.size>25?entries[entries.length-1].id:null});
+    }catch{res.status(503).json({error:'Audit history unavailable.'});}
+  });
+
+  // Manual pilot grants are bounded, audited, and never override Stripe-managed subscriptions.
+  app.post('/api/platform/pilot-access',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
+    res.setHeader('Cache-Control','no-store');
+    const uid=(process.env.RENTRACK_PLATFORM_OWNER_UID||'').trim(),actor=req.authUser;
+    if(process.env.RENTRACK_PLATFORM_PILOT_ENABLED!=='true'||!uid||!adminApp||firestoreDatabaseId==='(default)'){res.status(503).json({error:'Pilot administration is not enabled.'});return;}
+    if(!actor||actor.uid!==uid||actor.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
+    if(!checkRateLimit('platform-pilot:'+uid,5,60000)){res.sendStatus(429);return;}
+    const {hotelId,confirmation,action,days,reason,authorizationReference}=req.body||{};
+    if(typeof hotelId!=='string'||!VALID_ID_REGEX.test(hotelId)||confirmation!==hotelId||!['grant','revoke'].includes(action)||(action==='grant'&&(!Number.isInteger(days)||days<1||days>90))||typeof reason!=='string'||reason.trim().length<10||reason.length>500||typeof authorizationReference!=='string'||authorizationReference.trim().length<5||authorizationReference.length>200){res.status(400).json({error:'Complete the pilot access form and confirm property ID.'});return;}
+    try{
+      const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
+      if(!(await hasTrustedPlatformOwner(verified.uid))){res.sendStatus(403);return;}
+      if(verified.uid!==uid||!verified.email_verified||verified.email?.toLowerCase()!=='jumi@teamain.org'||!verified.firebase?.sign_in_second_factor||Date.now()/1000-verified.auth_time>300){res.status(403).json({error:'Recent MFA sign-in required.'});return;}
+      const db=getFirestore(adminApp,firestoreDatabaseId),hotel=db.collection('hotels').doc(hotelId),grant=hotel.collection('billing').doc('access'),audit=db.collection('platform_audit_logs').doc();
+      await db.runTransaction(async tx=>{
+        const [h,g]=await Promise.all([tx.get(hotel),tx.get(grant)]);
+        if(!h.exists||h.data()?.isDemo!==false)throw Error('Live property required');
+        const old=g.data();
+        if(old&&old.source!=='manual_pilot')throw Error('Existing non-pilot entitlement');
+        if(action==='revoke'&&!old)throw Error('No pilot grant');
+        const until=Timestamp.fromMillis(action==='grant'?Date.now()+days*86400000:Date.now());
+        tx.set(grant,{status:action==='grant'?'pilot':'inactive',source:'manual_pilot',validUntil:until,updatedAt:FieldValue.serverTimestamp()});
+        tx.create(audit,{id:audit.id,hotelId,action:action==='grant'?'pilot_granted':'pilot_revoked',actorUid:uid,reason:reason.trim(),authorizationReference:authorizationReference.trim(),createdAt:FieldValue.serverTimestamp(),previousStatus:old?.status||null,validUntil:until});
+      });
+      res.json({completed:true});
+    }catch{res.status(409).json({error:'Pilot change not completed. Verify property and existing entitlement.'});}
+  });
+
+  // Explicit owner-only binding of an existing test subscription to a fictional demo property.
+  app.post('/api/billing/test-bind',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
+    const config=testCheckoutConfig(process.env), user=req.authUser;
+    if(!config || !adminApp || firestoreDatabaseId==='(default)'){res.sendStatus(503);return;}
+    if(user?.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
+    const {hotelId,subscriptionId}=req.body || {};
+    if(typeof hotelId!=='string' || hotelId!=='demo_'+user.uid || !VALID_ID_REGEX.test(hotelId) || typeof subscriptionId!=='string' || !/^sub_[A-Za-z0-9]+$/.test(subscriptionId)){res.sendStatus(400);return;}
+    if(!checkRateLimit('test-bind:'+user.uid,5,60000)){res.sendStatus(429);return;}
+    try{
+      const observedAt=Date.now();
+      const response=await fetch('https://api.stripe.com/v1/subscriptions/'+subscriptionId,{headers:{Authorization:'Bearer '+config.key},signal:AbortSignal.timeout(10000)});
+      if(!response.ok){res.sendStatus(502);return;}
+      const sub=await response.json(),state=sandboxEntitlement(sub,config.price);
+      if(!state || sub.id!==subscriptionId || sub.metadata?.rentrack_uid!==user.uid){res.sendStatus(403);return;}
+      const db=getFirestore(adminApp,firestoreDatabaseId),hotelRef=db.collection('hotels').doc(hotelId);
+      const map=db.collection('stripe_test_mappings').doc(subscriptionId),snapshot=db.collection('stripe_test_property_state').doc(hotelId);
+      await db.runTransaction(async tx=>{
+        const [h,e,m,s]=await Promise.all([tx.get(hotelRef),tx.get(hotelRef.collection('employees').doc(user.uid)),tx.get(map),tx.get(snapshot)]);
+        if(h.data()?.isDemo!==true || h.data()?.ownerUid!==user.uid || e.data()?.status!=='active' || e.data()?.role!=='hotel_admin')throw new Error('Demo membership required');
+        if(m.exists && (m.data()?.hotelId!==hotelId || m.data()?.uid!==user.uid))throw new Error('Already mapped');
+        if(s.exists && s.data()?.subscriptionId!==subscriptionId)throw new Error('Demo already mapped');
+        if(!m.exists)tx.create(map,{hotelId,uid:user.uid,testMode:true});
+        if(!s.exists || (s.data()?.observedAt?.toMillis() ?? 0)<=observedAt)tx.set(snapshot,{hotelId,subscriptionId,status:state.status,stripeStatus:state.stripeStatus,validUntil:Timestamp.fromMillis(state.validUntilMs),observedAt:Timestamp.fromMillis(observedAt),testMode:true});
+      });
+      res.setHeader('Cache-Control','no-store');res.json({bound:true,testMode:true});
+    }catch{res.sendStatus(503);}
   });
 
   // Privileged Employee Invitation Email Delivery (Hotel Admin Own-Account Gmail OAuth)
@@ -702,7 +947,7 @@ async function createApp() {
       res.status(400).json({ error: 'Invalid hotel identifier.' });
       return;
     }
-    if (!(await authorizeMediaMember(req, res, hotelId))) return;
+    if (!(await authorizePaidOperation(req, res, hotelId))) return;
     const validated = validateImagePayload(imageBase64, mimeType, 2.5 * 1024 * 1024);
     if (!validated.ok) {
       res.status(400).json({ error: validated.error });
@@ -828,6 +1073,7 @@ async function createApp() {
       res.status(400).json({ error: 'Invalid hotel identifier.' });
       return;
     }
+    if (!(await authorizePaidOperation(req, res, hotelId))) return;
     if (simulateOutage === true) {
       res.status(503).json({
         error: 'AI service unavailable (outage simulation). Please enter package details manually.',
@@ -1005,6 +1251,7 @@ async function createApp() {
       res.status(400).json({ error: 'Invalid hotel identifier.' });
       return;
     }
+    if (!(await authorizePaidOperation(req, res, hotelId))) return;
     if (simulateOutage === true) {
       res.status(503).json({
         error: 'AI service unavailable (outage simulation). Please enter item details manually.',
@@ -1252,6 +1499,7 @@ async function createApp() {
       res.status(400).json({ error: 'Invalid hotel identifier.' });
       return;
     }
+    if (!(await authorizePaidOperation(req, res, hotelId))) return;
     if (typeof query !== 'string' || query.trim().length < 2 || query.length > 300) {
       res.status(400).json({ error: 'Query must be between 2 and 300 characters.' });
       return;
