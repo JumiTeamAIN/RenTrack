@@ -45,3 +45,19 @@ test('terminal package cannot transfer',async()=>{
  await denied(updateDoc(ref(dbFor('admin')),update()));
 });
 test('transfer cannot overwrite immutable intake fields',async()=>denied(updateDoc(ref(dbFor('associate')),update({recipientName:'Changed'}))));
+
+for (const [label,role,allowed,flags] of [
+ ['admin','admin',true,{}],['manager','manager',true,{}],['associate','associate',false,{}],
+ ['no_audit','admin',false,{noAudit:true}],['wrong_entity','admin',false,{wrongEntity:true}],
+ ['immutable','admin',false,{immutable:true}],['terminal','admin',false,{terminal:true}],
+ ['cross_property','admin',false,{crossProperty:true}]
+]) test('documented correction '+label,async()=>{
+ const db=dbFor(role), id=flags.crossProperty?other:hotel, batch=writeBatch(db);
+ if(flags.crossProperty)await adminDb.doc('hotels/'+other+'/packages/'+pkg).set({id:pkg,hotelId:other,status:'Awaiting Pickup',legacyField:true});
+ const auditId='correct_'+label;
+ batch.update(ref(db,id),{roomNumber:'218',correctionAuditId:auditId,updatedAt:serverTimestamp(),...(flags.immutable?{receivedByUid:'forged'}:{}),...(flags.terminal?{status:'Collected'}:{})});
+ if(!flags.noAudit)batch.set(doc(db,'hotels',id,'audit_logs',auditId),{id:auditId,hotelId:id,entityType:'package',entityId:flags.wrongEntity?'other':pkg,action:'corrected',actorUid:role,actorName:role,actorRole:role==='admin'?'hotel_admin':role,actorDepartment:'Front Desk',summary:'Manager/Admin correction on QA package: verified room number',createdAt:serverTimestamp()});
+ if(allowed){await batch.commit();const saved=(await adminDb.doc('hotels/'+id+'/packages/'+pkg).get()).data();assert.equal(saved.roomNumber,'218');assert.equal(saved.legacyField,true);assert.equal(saved.correctionAuditId,auditId);assert.equal((await adminDb.doc('hotels/'+id+'/audit_logs/'+auditId).get()).exists,true);}
+ else {await denied(batch.commit());assert.equal((await adminDb.doc('hotels/'+id+'/packages/'+pkg).get()).data().roomNumber,undefined);assert.equal((await adminDb.doc('hotels/'+id+'/audit_logs/'+auditId).get()).exists,false);}
+});
+test('undocumented room correction denied',async()=>denied(updateDoc(ref(dbFor('admin')),{roomNumber:'218',updatedAt:serverTimestamp()})));
