@@ -49,8 +49,8 @@ export const BOOTSTRAP_PLATFORM_OWNER_EMAIL = 'jumi@teamain.org';
 
 export const DEFAULT_PLATFORM_ONBOARDING: PlatformOnboardingSettings = {
   id: 'onboarding',
-  liveOnboardingEnabled: true,
-  requireAdminApprovalForNewHotels: false,
+  liveOnboardingEnabled: false,
+  requireAdminApprovalForNewHotels: true,
   allowedAdminEmails: [],
   subscriptionBillingActive: false,
   defaultTrialDays: 14,
@@ -1591,12 +1591,6 @@ export function isUserAuthorizedForLiveOnboarding(params: {
   if (!params.platformOnboarding.liveOnboardingEnabled) {
     return false;
   }
-  if (!params.platformOnboarding.requireAdminApprovalForNewHotels) {
-    return true;
-  }
-  if (params.hasExistingLiveAdminMembership) {
-    return true;
-  }
   const cleanEmail = (params.email ?? '').trim().toLowerCase();
   if (!cleanEmail) return false;
   return params.platformOnboarding.allowedAdminEmails
@@ -1623,9 +1617,9 @@ export async function savePlatformOnboardingSettings(params: {
   const payload = {
     id: 'onboarding',
     liveOnboardingEnabled: Boolean(params.liveOnboardingEnabled),
-    requireAdminApprovalForNewHotels: Boolean(params.requireAdminApprovalForNewHotels),
+    requireAdminApprovalForNewHotels: true,
     allowedAdminEmails: cleanEmails,
-    subscriptionBillingActive: Boolean(params.subscriptionBillingActive),
+    subscriptionBillingActive: false,
     defaultTrialDays: Math.max(1, Math.min(365, Math.round(params.defaultTrialDays || 14))),
     updatedByUid: params.actorUid,
     updatedAt: serverTimestamp(),
