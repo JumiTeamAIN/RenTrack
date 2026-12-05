@@ -543,6 +543,7 @@ service cloud.firestore {
           'id', 'hotelId', 'guestName', 'contactInfo', 'itemDescription',
           'approximateDateLost', 'suspectedLocation', 'additionalCharacteristics',
           'claimStatus', 'linkedItemId', 'createdByUid', 'createdByName',
+          'closureReason', 'closedByUid', 'closedByName', 'closedAt',
           'createdAt', 'updatedAt'
         ])
         && data.id == claimId
@@ -557,6 +558,10 @@ service cloud.firestore {
         && (!data.keys().hasAny(['additionalCharacteristics']) || isStringBounded(data.additionalCharacteristics, 0, 500))
         && data.claimStatus in ['Open', 'Potential Match', 'Matched', 'Resolved', 'Closed']
         && (!data.keys().hasAny(['linkedItemId']) || isStringBounded(data.linkedItemId, 0, 128))
+        && (!data.keys().hasAny(['closureReason']) || isStringBounded(data.closureReason, 1, 400))
+        && (!data.keys().hasAny(['closedByUid']) || isValidId(data.closedByUid))
+        && (!data.keys().hasAny(['closedByName']) || isStringBounded(data.closedByName, 1, 120))
+        && (!data.keys().hasAny(['closedAt']) || data.closedAt is timestamp)
         && isValidId(data.createdByUid)
         && isStringBounded(data.createdByName, 1, 120)
         && data.createdAt is timestamp
@@ -1063,6 +1068,8 @@ service cloud.firestore {
           && isValidId(claimId)
           && isActiveEmployee(hotelId)
           && isValidGuestClaim(incoming(), hotelId, claimId)
+          && incoming().claimStatus == 'Open'
+          && !incoming().keys().hasAny(['closureReason', 'closedByUid', 'closedByName', 'closedAt'])
           && incoming().createdByUid == request.auth.uid
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
@@ -1077,8 +1084,15 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
-            isManagerOrAdmin(hotelId)
-            || incoming().diff(existing()).affectedKeys().hasOnly(['claimStatus', 'linkedItemId', 'additionalCharacteristics', 'updatedAt'])
+            (incoming().claimStatus == 'Closed'
+              && existing().claimStatus in ['Open', 'Potential Match']
+              && (!existing().keys().hasAny(['linkedItemId']) || existing().linkedItemId == '')
+              && incoming().diff(existing()).affectedKeys().hasOnly(['claimStatus', 'closureReason', 'closedByUid', 'closedByName', 'closedAt', 'updatedAt'])
+              && incoming().closedByUid == request.auth.uid && incoming().closedAt == request.time
+              && isStringBounded(incoming().closedByName, 1, 120) && isStringBounded(incoming().closureReason, 1, 400))
+            || (existing().claimStatus != 'Closed' && incoming().claimStatus != 'Closed'
+              && !incoming().diff(existing()).affectedKeys().hasAny(['closureReason', 'closedByUid', 'closedByName', 'closedAt'])
+              && (isManagerOrAdmin(hotelId) || incoming().diff(existing()).affectedKeys().hasOnly(['claimStatus', 'linkedItemId', 'additionalCharacteristics', 'updatedAt'])))
           );
 
         allow delete: if isValidId(hotelId) && isValidId(claimId) && isDemoOwner(hotelId);
