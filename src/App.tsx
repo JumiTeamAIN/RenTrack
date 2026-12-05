@@ -12,6 +12,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
+import { PlatformOwnerConsole } from './components/PlatformOwnerConsole';
 import { AppShell } from './components/AppShell';
 import { DeploymentStatus } from './components/DeploymentStatus';
 import { AuthGate, type AuthScreenMode, type InviteLinkNotice } from './components/AuthGate';
@@ -134,6 +135,7 @@ function MainApp() {
   const [platformOnboarding, setPlatformOnboarding] = useState<PlatformOnboardingSettings>(
     DEFAULT_PLATFORM_ONBOARDING
   );
+  const [showPlatformConsole,setShowPlatformConsole]=useState(false);
   const [platformOwnerDoc, setPlatformOwnerDoc] = useState<PlatformOwnerRecord | null>(null);
 
   const [memberships, setMemberships] = useState<UserMembership[]>([]);
@@ -223,6 +225,7 @@ function MainApp() {
         setUser(null);
         setAuthNotice('Anonymous sign-in is disabled. Sign in with your verified work email address.');
         setAuthReady(true);
+        setShowPlatformConsole(false);
         setActiveHotelId(null);
         setHotel(null);
         setEmployee(null);
@@ -599,6 +602,9 @@ function MainApp() {
     );
   }
 
+  const canOpenConsole=Boolean(user && !user.isAnonymous && user.emailVerified && isPlatformOwnerEmail(user.email) && !authActionState && !inviteLinkParam);
+  if(canOpenConsole && showPlatformConsole && user) return <PlatformOwnerConsole key={user.uid} user={user} onBack={()=>setShowPlatformConsole(false)} onSignOut={()=>{setShowPlatformConsole(false);void signOut(auth);}}/>;
+  const platformEntry=canOpenConsole?<button type="button" className="fixed bottom-4 right-4 z-50 bg-[#0A192F] text-white px-4 py-3 rounded-lg shadow-lg" onClick={()=>setShowPlatformConsole(true)}>Platform Control Center</button>:null;
   if (
     authActionState ||
     !user ||
@@ -612,7 +618,7 @@ function MainApp() {
     inviteLinkParam
   ) {
     return (
-      <AuthGate
+      <>{platformEntry}<AuthGate
         user={user}
         pendingInvites={pendingInvites}
         memberships={memberships}
@@ -629,7 +635,7 @@ function MainApp() {
         onDismissInviteNotice={handleDismissInviteNotice}
         onSelectHotel={handleSelectHotel}
         onDemoProvisioningChange={setProvisioningDemo}
-      />
+      /></>
     );
   }
 
@@ -666,7 +672,7 @@ function MainApp() {
   };
 
   return (
-    <AppShell
+    <>{platformEntry}<AppShell
       hotel={hotel}
       employee={employee}
       effectiveRole={effectiveRole}
@@ -783,7 +789,7 @@ function MainApp() {
         />
       )}
       <DeploymentStatus />
-    </AppShell>
+    </AppShell></>
   );
 }
 
