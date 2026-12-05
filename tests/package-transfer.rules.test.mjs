@@ -105,3 +105,22 @@ test('hotel administrator cannot self-upgrade subscription tier',async()=>{
  await adminDb.doc('hotels/'+id+'/employees/admin').set({uid:'admin',hotelId:id,role:'hotel_admin',status:'active'});
  await denied(updateDoc(doc(dbFor('admin'),'hotels',id),{subscriptionTier:'enterprise',updatedAt:serverTimestamp()}));
 });
+
+for(const [label,policy,grant,allowed] of [
+ ['rollout disabled',false,null,true],
+ ['missing grant',true,null,false],
+ ['active pilot',true,{status:'pilot',validUntil:new Date(Date.now()+86400000)},true],
+ ['expired trial',true,{status:'trialing',validUntil:new Date(Date.now()-86400000)},false],
+ ['cancelled',true,{status:'cancelled',validUntil:new Date(Date.now()+86400000)},false],
+ ['grace period',true,{status:'grace',validUntil:new Date(Date.now()+86400000)},true],
+])test('billing access '+label,async()=>{
+ const config=adminDb.doc('billing_config/access'), access=adminDb.doc('hotels/'+hotel+'/billing/access');
+ await config.set({enforced:policy});if(grant)await access.set(grant);else await access.delete();
+ try{const db=dbFor('associate');const operation=updateDoc(ref(db),update());if(allowed)await operation;else await denied(operation);}
+ finally{await config.delete();await access.delete();}
+});
+test('client cannot grant own subscription access',async()=>{
+ const db=dbFor('admin'),batch=writeBatch(db);
+ batch.set(doc(db,'hotels',hotel,'billing','access'),{status:'active',validUntil:new Date(Date.now()+86400000)});
+ await denied(batch.commit());
+});

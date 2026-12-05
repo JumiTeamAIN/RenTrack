@@ -359,6 +359,23 @@ async function authorizeMediaMember(req: AuthenticatedRequest, res: Response, ho
 // -----------------------------------------------------------------------------
 // Express App Setup
 // -----------------------------------------------------------------------------
+async function authorizePaidOperation(req: AuthenticatedRequest,res: Response,hotelId:string):Promise<boolean>{
+  if(!(await authorizeMediaMember(req,res,hotelId)))return false;
+  try{
+    const token=req.authToken!;
+    const hotel=await fetchFirestoreDocumentWithCallerToken(['hotels',hotelId],token);
+    if(!hotel.ok){res.status(403).json({error:'Property unavailable.'});return false;}
+    if(hotel.data.isDemo===true)return true;
+    const policy=await fetchFirestoreDocumentWithCallerToken(['billing_config','access'],token);
+    if(!policy.ok && policy.status===404)return true;
+    if(!policy.ok){res.status(503).json({error:'Unable to verify billing policy.'});return false;}
+    if(policy.data.enforced===false)return true;
+    const grant=await fetchFirestoreDocumentWithCallerToken(['hotels',hotelId,'billing','access'],token);
+    if(grant.ok && ['pilot','trialing','active','grace'].includes(String(grant.data.status)) && typeof grant.data.validUntil==='string' && Date.parse(grant.data.validUntil)>Date.now())return true;
+    res.status(403).json({error:'Property subscription or pilot access is inactive. Contact your hotel administrator.',code:'BILLING_ACCESS_REQUIRED'});return false;
+  }catch{res.status(503).json({error:'Unable to verify property billing access.'});return false;}
+}
+
 async function createApp() {
   const app = express();
   app.disable('x-powered-by');
@@ -716,7 +733,7 @@ async function createApp() {
       res.status(400).json({ error: 'Invalid hotel identifier.' });
       return;
     }
-    if (!(await authorizeMediaMember(req, res, hotelId))) return;
+    if (!(await authorizePaidOperation(req, res, hotelId))) return;
     const validated = validateImagePayload(imageBase64, mimeType, 2.5 * 1024 * 1024);
     if (!validated.ok) {
       res.status(400).json({ error: validated.error });
@@ -842,6 +859,7 @@ async function createApp() {
       res.status(400).json({ error: 'Invalid hotel identifier.' });
       return;
     }
+    if (!(await authorizePaidOperation(req, res, hotelId))) return;
     if (simulateOutage === true) {
       res.status(503).json({
         error: 'AI service unavailable (outage simulation). Please enter package details manually.',
@@ -1019,6 +1037,7 @@ async function createApp() {
       res.status(400).json({ error: 'Invalid hotel identifier.' });
       return;
     }
+    if (!(await authorizePaidOperation(req, res, hotelId))) return;
     if (simulateOutage === true) {
       res.status(503).json({
         error: 'AI service unavailable (outage simulation). Please enter item details manually.',
@@ -1266,6 +1285,7 @@ async function createApp() {
       res.status(400).json({ error: 'Invalid hotel identifier.' });
       return;
     }
+    if (!(await authorizePaidOperation(req, res, hotelId))) return;
     if (typeof query !== 'string' || query.trim().length < 2 || query.length > 300) {
       res.status(400).json({ error: 'Query must be between 2 and 300 characters.' });
       return;
