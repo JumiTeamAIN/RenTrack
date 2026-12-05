@@ -581,8 +581,9 @@ function MainApp() {
     user &&
       !user.isAnonymous &&
       user.emailVerified &&
-      (isPlatformOwnerEmail(user.email) ||
-        (platformOwnerDoc?.role === 'platform_owner' && platformOwnerDoc?.status === 'active'))
+      isPlatformOwnerEmail(user.email) &&
+      platformOwnerDoc?.uid === user.uid && platformOwnerDoc?.email === 'jumi@teamain.org' &&
+      platformOwnerDoc?.role === 'platform_owner' && platformOwnerDoc?.status === 'active'
   );
 
   const canOnboardLiveProperty = isUserAuthorizedForLiveOnboarding({
@@ -602,7 +603,7 @@ function MainApp() {
     );
   }
 
-  const canOpenConsole=Boolean(user && !user.isAnonymous && user.emailVerified && isPlatformOwnerEmail(user.email) && !authActionState && !inviteLinkParam);
+  const canOpenConsole=Boolean(isPlatformOwner && !authActionState && !inviteLinkParam);
   if(canOpenConsole && showPlatformConsole && user) return <PlatformOwnerConsole key={user.uid} user={user} onBack={()=>setShowPlatformConsole(false)} onSignOut={()=>{setShowPlatformConsole(false);void signOut(auth);}}/>;
   const platformEntry=canOpenConsole?<button type="button" className="fixed bottom-4 right-4 z-50 bg-[#0A192F] text-white px-4 py-3 rounded-lg shadow-lg" onClick={()=>setShowPlatformConsole(true)}>Platform Control Center</button>:null;
   if (
