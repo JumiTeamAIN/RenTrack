@@ -54,6 +54,7 @@ interface PackagesViewProps {
   storageLocations: StorageLocation[];
   employees: EmployeeRecord[];
   openScannerSignal: number;
+  receivedToday?: boolean;
   simulateOutage: boolean;
 }
 
@@ -78,16 +79,17 @@ export const PackagesView: React.FC<PackagesViewProps> = ({
   storageLocations,
   employees,
   openScannerSignal,
+  receivedToday = false,
   simulateOutage,
 }) => {
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>('active');
+  const [statusFilter, setStatusFilter] = useState<string>(receivedToday ? 'all' : 'active');
   const [carrierFilter, setCarrierFilter] = useState<string>('all');
   const [locationFilter, setLocationFilter] = useState<string>('all');
   const [receiverFilter, setReceiverFilter] = useState<string>('all');
   const [dateFilter, setDateFilter] = useState<string>('');
-  const [ageFilter, setAgeFilter] = useState<string>('all');
+  const [ageFilter, setAgeFilter] = useState<string>(receivedToday ? 'today' : 'all');
 
   // Scanner / Intake modal state
   const [intakeOpen, setIntakeOpen] = useState(false);
