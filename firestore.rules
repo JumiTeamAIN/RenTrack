@@ -432,6 +432,20 @@ service cloud.firestore {
 
     // Transfers validate only the changed operational fields, not unrelated intake
     // or historical photo metadata. The destination must exist at this property.
+    function validClaimLink(data, old, hotelId, claimId) {
+      let item = /databases/$(database)/documents/hotels/$(hotelId)/lost_found/$(data.linkedItemId);
+      return old.id == claimId && old.hotelId == hotelId
+        && old.claimStatus in ['Open', 'Potential Match']
+        && (!old.keys().hasAny(['linkedItemId']) || old.linkedItemId == '')
+        && data.claimStatus == 'Matched' && isValidId(data.linkedItemId)
+        && data.diff(old).affectedKeys().hasOnly(['linkedItemId', 'claimStatus', 'updatedAt'])
+        && data.updatedAt == request.time && exists(item)
+        && (!get(item).data.keys().hasAny(['linkedClaimId']) || get(item).data.linkedClaimId == '')
+        && getAfter(item).data.hotelId == hotelId
+        && getAfter(item).data.linkedClaimId == claimId
+        && getAfter(item).data.status == 'Claim Pending';
+    }
+
     function validClaimItemLink(data, old, hotelId, itemId) {
       let claim = /databases/$(database)/documents/hotels/$(hotelId)/guest_claims/$(data.linkedClaimId);
       return old.id == itemId && old.hotelId == hotelId
@@ -1129,7 +1143,9 @@ service cloud.firestore {
               && isStringBounded(incoming().closedByName, 1, 120) && isStringBounded(incoming().closureReason, 1, 400))
             || (existing().claimStatus != 'Closed' && incoming().claimStatus != 'Closed'
               && !incoming().diff(existing()).affectedKeys().hasAny(['closureReason', 'closedByUid', 'closedByName', 'closedAt'])
-              && (isManagerOrAdmin(hotelId) || incoming().diff(existing()).affectedKeys().hasOnly(['claimStatus', 'linkedItemId', 'additionalCharacteristics', 'updatedAt'])))
+              && (incoming().diff(existing()).affectedKeys().hasAny(['linkedItemId']) || (incoming().claimStatus == 'Matched' && existing().claimStatus != 'Matched')
+                ? validClaimLink(incoming(), existing(), hotelId, claimId)
+                : (isManagerOrAdmin(hotelId) || incoming().diff(existing()).affectedKeys().hasOnly(['claimStatus', 'additionalCharacteristics', 'updatedAt']))))
           );
 
         allow delete: if isValidId(hotelId) && isValidId(claimId) && isDemoOwner(hotelId);
