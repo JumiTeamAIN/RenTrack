@@ -19,6 +19,6 @@ export function sourceBuildId(root: string): string {
       hash.update(bytes);
     }
   }
-  for (const entry of ['src', 'server', 'server.ts', 'vite.config.ts', 'package.json', 'index.html']) visit(entry);
+  for (const entry of ['src', 'server', 'server.ts', 'vite.config.ts', 'package.json', 'index.html', 'public/registerSW.js', 'public/recover.html', 'public/recover-worker.js']) visit(entry);
   return hash.digest('hex').slice(0, 16);
 }
