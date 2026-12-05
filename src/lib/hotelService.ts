@@ -950,6 +950,46 @@ export async function closeGuestClaim(params: {hotelId: string; claim: GuestClai
   });
 }
 
+// Claim notes are append-only operational audit entries, not email or SMS sends.
+export async function recordClaimFollowup(params: {hotelId:string; claim:GuestClaimReport; kind:string; notes:string; actor:EmployeeRecord}): Promise<void> {
+  const kinds = ['Guest contacted','Contact attempted','Pickup arranged','Shipment arranged','Follow-up note'];
+  const notes = params.notes.trim();
+  if (!kinds.includes(params.kind) || !notes || notes.length > 320) throw new Error('Select an activity and enter notes (up to 320 characters).');
+  const ref = doc(db,'hotels',params.hotelId,'guest_claims',params.claim.id);
+  const audit = buildAuditLogEntry({hotelId:params.hotelId,entityType:'guest_claim',entityId:params.claim.id,action:'claim_followup',actor:params.actor,summary:params.kind + ': ' + notes});
+  await runTransaction(db, async tx => {
+    const snap = await tx.get(ref);
+    const claim = snap.data();
+    if (!claim || claim.hotelId !== params.hotelId || !['Open','Potential Match','Matched'].includes(claim.claimStatus)) throw new Error('This claim is no longer active.');
+    tx.set(doc(db,'hotels',params.hotelId,'audit_logs',audit.id),audit.data);
+  });
+}
+
+export async function reviseClaimMatch(params: {hotelId:string; claim:GuestClaimReport; action:'reopen'|'unlink'; reason:string; actor:EmployeeRecord}): Promise<void> {
+  const reason = params.reason.trim();
+  if (!reason || reason.length > 250) throw new Error('A reason of 1–250 characters is required.');
+  if (!['manager','hotel_admin'].includes(params.actor.role) || params.actor.status !== 'active') throw new Error('Manager or administrator authorization required.');
+  const claimRef = doc(db,'hotels',params.hotelId,'guest_claims',params.claim.id);
+  const audit = buildAuditLogEntry({hotelId:params.hotelId,entityType:'guest_claim',entityId:params.claim.id,action:params.action === 'reopen'?'claim_reopened':'claim_unlinked',actor:params.actor,summary:(params.action === 'reopen'?'Reopened claim: ':'Removed incorrect match: ')+reason});
+  await runTransaction(db, async tx => {
+    const snap = await tx.get(claimRef);
+    const claim = snap.data();
+    if (!claim || claim.hotelId !== params.hotelId) throw new Error('Claim unavailable.');
+    if (params.action === 'reopen') {
+      if (claim.claimStatus !== 'Closed' || claim.linkedItemId) throw new Error('Only closed unmatched claims can be reopened.');
+      tx.update(claimRef,{claimStatus:'Open',closureReason:deleteField(),closedByUid:deleteField(),closedByName:deleteField(),closedAt:deleteField(),lifecycleAuditId:audit.id,updatedAt:serverTimestamp()});
+    } else {
+      if (claim.claimStatus !== 'Matched' || !claim.linkedItemId) throw new Error('No active match to reverse.');
+      const itemRef = doc(db,'hotels',params.hotelId,'lost_found',claim.linkedItemId);
+      const item = (await tx.get(itemRef)).data();
+      if (!item || item.hotelId !== params.hotelId || item.linkedClaimId !== params.claim.id || !['Claim Pending','Awaiting Shipment','Transferred','Potential Match','Unclaimed'].includes(item.status)) throw new Error('The linked item is no longer eligible for reversal.');
+      tx.update(claimRef,{claimStatus:'Open',linkedItemId:deleteField(),lifecycleAuditId:audit.id,updatedAt:serverTimestamp()});
+      tx.update(itemRef,{status:'Unclaimed',linkedClaimId:deleteField(),updatedAt:serverTimestamp()});
+    }
+    tx.set(doc(db,'hotels',params.hotelId,'audit_logs',audit.id),audit.data);
+  });
+}
+
 export async function linkClaimToFoundItem(params: {
   hotelId: string;
   claim: GuestClaimReport;

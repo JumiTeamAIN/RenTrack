@@ -727,6 +727,7 @@ function MainApp() {
           effectiveRole={effectiveRole}
           items={lostFound}
           claims={claims}
+          auditLogs={auditLogs}
           storageLocations={storageLocations}
           key={`${hotel.id}:${foundMetric ?? 'default'}`}
           dashboardMetric={foundMetric}
