@@ -14,6 +14,7 @@ import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { getStorage } from 'firebase-admin/storage';
 import { getFirestore, Timestamp, FieldValue } from 'firebase-admin/firestore';
 import {verifyStripeSignature,sandboxEntitlement} from './server/stripeSync.ts';
+import { isMissingAssetOrApi } from './server/staticFallback.ts';
 import { RELEASE_ID, readBuildId } from './src/lib/releaseInfo.ts';
 import { isActiveMediaMember, isMediaImage, savePrivateMedia, loadPrivateMedia, hashMediaToken, mediaTokenMatches, MediaAccessDenied, type MediaBackend, type StoredMediaMeta } from './server/privateMedia.ts';
 import {
@@ -1662,9 +1663,14 @@ async function createApp() {
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir, {setHeaders(res, filePath) {
-      if (filePath.endsWith('.html') || filePath.endsWith('release-build.json') || filePath.endsWith('sw.js') || filePath.endsWith('manifest.webmanifest')) res.setHeader('Cache-Control', 'no-store, max-age=0');
+      if (filePath.endsWith('.html') || filePath.endsWith('release-build.json') || filePath.endsWith('sw.js') || filePath.endsWith('registerSW.js') || filePath.endsWith('recover-worker.js') || filePath.endsWith('manifest.webmanifest')) res.setHeader('Cache-Control', 'no-store, max-age=0');
     }}));
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
+      if (isMissingAssetOrApi(req.path)) {
+        res.setHeader('Cache-Control', 'no-store, max-age=0');
+        res.status(404).type('text/plain').send('Not found');
+        return;
+      }
       res.setHeader('Cache-Control', 'no-store, max-age=0');
       res.sendFile(path.resolve(distDir, 'index.html'));
     });
