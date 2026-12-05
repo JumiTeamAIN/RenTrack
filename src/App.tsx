@@ -494,6 +494,7 @@ function MainApp() {
 
     const unsubPackages = onSnapshot(
       query(collection(db, 'hotels', hotelId, 'packages'), where('hotelId', '==', hotelId)),
+      { includeMetadataChanges: true },
       (snap) => setPackages(sortNewestFirst(snap.docs.filter(d => !d.metadata.hasPendingWrites).map((d) => d.data() as PackageRecord))),
       (err) => handleFirestoreError(err, OperationType.LIST, `hotels/${hotelId}/packages`)
     );
