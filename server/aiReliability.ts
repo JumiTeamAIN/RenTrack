@@ -1,7 +1,7 @@
 import { classifyFoundItemError } from './foundItemAi.ts';
 
-export type AiAttempt = { model: string; includeTags: boolean; signal: AbortSignal };
-export type AiAttemptEvent = { model: string; attempt: number; outcome: string; elapsedMs: number };
+export type AiAttempt = { model: string; includeTags: boolean; signal: AbortSignal; recordUsage: (usage:unknown)=>void };
+export type AiAttemptEvent = { model: string; attempt: number; outcome: string; elapsedMs: number; usage?:unknown };
 
 export function chooseFallback(primary: string, configured: string | undefined, allowed: ReadonlySet<string>): string | null {
   const requested = configured?.trim();
@@ -27,15 +27,18 @@ export async function executeReliableAi<T>(options: {
     const controller = new AbortController();
     const attemptStart = Date.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let usage:unknown;
+    let reported=false;
     const report = (outcome: string) => {
-      try { options.onAttempt?.({model, attempt, outcome, elapsedMs: Date.now() - attemptStart}); } catch { /* telemetry must not fail intake */ }
+      reported=true;
+      try { options.onAttempt?.({model, attempt, outcome, elapsedMs: Date.now() - attemptStart,usage}); } catch { /* telemetry must not fail intake */ }
     };
     try {
       const result = await Promise.race([
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => { reject(new Error('AI_TIMEOUT')); controller.abort(); }, timeout);
         }),
-        Promise.resolve().then(() => options.operation({model, includeTags, signal: controller.signal})),
+        Promise.resolve().then(() => options.operation({model, includeTags, signal: controller.signal,recordUsage: value=>{if(!reported)usage=value;}})),
       ]);
       report('success');
       return { ...result, modelUsed: model, fallbackUsed: attempt > 1, aiAttempts: attempt };
