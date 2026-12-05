@@ -1388,10 +1388,10 @@ async function createApp() {
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir, {setHeaders(res, filePath) {
-      if (filePath.endsWith('index.html') || filePath.endsWith('release-build.json') || filePath.endsWith('sw.js')) res.setHeader('Cache-Control', 'no-cache');
+      if (filePath.endsWith('.html') || filePath.endsWith('release-build.json') || filePath.endsWith('sw.js') || filePath.endsWith('manifest.webmanifest')) res.setHeader('Cache-Control', 'no-store, max-age=0');
     }}));
     app.get('*', (_req, res) => {
-      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Cache-Control', 'no-store, max-age=0');
       res.sendFile(path.resolve(distDir, 'index.html'));
     });
   }
