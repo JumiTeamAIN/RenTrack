@@ -66,6 +66,20 @@ service cloud.firestore {
       return /databases/$(database)/documents/hotels/$(hotelId);
     }
 
+    // Billing policy and entitlement records are trusted-server writes only.
+    // Rollout is opt-in: existing properties are not locked out before migration.
+    function canWriteHotelOperations(hotelId) {
+      let policy = /databases/$(database)/documents/billing_config/access;
+      let grant = /databases/$(database)/documents/hotels/$(hotelId)/billing/access;
+      return (exists(hotelPath(hotelId)) && get(hotelPath(hotelId)).data.isDemo == true)
+        || !exists(policy)
+        || get(policy).data.enforced == false
+        || (exists(grant)
+          && get(grant).data.status in ['pilot','trialing','active','grace']
+          && get(grant).data.validUntil is timestamp
+          && get(grant).data.validUntil > request.time);
+    }
+
     function isActiveEmployee(hotelId) {
       return isEmailVerified()
         && exists(employeePath(hotelId, request.auth.uid))
@@ -854,6 +868,11 @@ service cloud.firestore {
 
       allow delete: if isValidId(hotelId) && isDemoOwner(hotelId);
 
+      match /billing/{billingId} {
+        allow get: if billingId == 'access' && isActiveEmployee(hotelId);
+        allow list, create, update, delete: if false;
+      }
+
       // Employees (Authoritative RBAC Roster)
       match /employees/{employeeUid} {
         allow get: if isValidId(hotelId)
@@ -1004,14 +1023,16 @@ service cloud.firestore {
           && get(employeePath(hotelId, request.auth.uid)).data.status == 'active'
           && resource.data.hotelId == hotelId;
 
-        allow create: if isValidId(hotelId)
+        allow create: if canWriteHotelOperations(hotelId)
+          && isValidId(hotelId)
           && isValidId(locationId)
           && isHotelAdmin(hotelId)
           && isValidStorageLocation(incoming(), hotelId, locationId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
 
-        allow update: if isValidId(hotelId)
+        allow update: if canWriteHotelOperations(hotelId)
+          && isValidId(hotelId)
           && isValidId(locationId)
           && isHotelAdmin(hotelId)
           && isValidStorageLocation(incoming(), hotelId, locationId)
@@ -1032,7 +1053,8 @@ service cloud.firestore {
           && get(employeePath(hotelId, request.auth.uid)).data.status == 'active'
           && resource.data.hotelId == hotelId;
 
-        allow create: if isValidId(hotelId)
+        allow create: if canWriteHotelOperations(hotelId)
+          && isValidId(hotelId)
           && isValidId(packageId)
           && isActiveEmployee(hotelId)
           && isValidPackage(incoming(), hotelId, packageId)
@@ -1042,7 +1064,8 @@ service cloud.firestore {
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
 
-        allow update: if isValidId(hotelId)
+        allow update: if canWriteHotelOperations(hotelId)
+          && isValidId(hotelId)
           && isValidId(packageId)
           && isActiveEmployee(hotelId)
           && (incoming().diff(existing()).affectedKeys().hasAny(['correctionAuditId'])
@@ -1105,7 +1128,8 @@ service cloud.firestore {
           && get(employeePath(hotelId, request.auth.uid)).data.status == 'active'
           && resource.data.hotelId == hotelId;
 
-        allow create: if isValidId(hotelId)
+        allow create: if canWriteHotelOperations(hotelId)
+          && isValidId(hotelId)
           && isValidId(itemId)
           && isActiveEmployee(hotelId)
           && isValidLostFoundIntake(incoming(), hotelId, itemId)
@@ -1113,7 +1137,8 @@ service cloud.firestore {
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
 
-        allow update: if isValidId(hotelId)
+        allow update: if canWriteHotelOperations(hotelId)
+          && isValidId(hotelId)
           && isValidId(itemId)
           && isActiveEmployee(hotelId)
           && ((incoming().status in ['Donated', 'Disposed'] && incoming().status != existing().status)
@@ -1188,7 +1213,8 @@ service cloud.firestore {
           && get(employeePath(hotelId, request.auth.uid)).data.status == 'active'
           && resource.data.hotelId == hotelId;
 
-        allow create: if isValidId(hotelId)
+        allow create: if canWriteHotelOperations(hotelId)
+          && isValidId(hotelId)
           && isValidId(claimId)
           && isActiveEmployee(hotelId)
           && isValidGuestClaim(incoming(), hotelId, claimId)
@@ -1198,7 +1224,8 @@ service cloud.firestore {
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
 
-        allow update: if isValidId(hotelId)
+        allow update: if canWriteHotelOperations(hotelId)
+          && isValidId(hotelId)
           && isValidId(claimId)
           && isActiveEmployee(hotelId)
           && isValidGuestClaim(incoming(), hotelId, claimId)
@@ -1233,7 +1260,8 @@ service cloud.firestore {
           && get(employeePath(hotelId, request.auth.uid)).data.status == 'active'
           && resource.data.hotelId == hotelId;
 
-        allow create: if isValidId(hotelId)
+        allow create: if canWriteHotelOperations(hotelId)
+          && isValidId(hotelId)
           && isValidId(logId)
           && isActiveEmployee(hotelId)
           && isValidAuditLog(incoming(), hotelId, logId)
@@ -1241,7 +1269,8 @@ service cloud.firestore {
           && incoming().actorRole == employeeRole(hotelId)
           && incoming().createdAt == request.time;
 
-        allow update: if false;
+        allow update: if canWriteHotelOperations(hotelId)
+          && false;
         allow delete: if isValidId(hotelId) && isValidId(logId) && isDemoOwner(hotelId);
       }
     }
@@ -1249,6 +1278,11 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     // Platform Governance & Onboarding Authorization (Platform Owner Only Writes)
     // -------------------------------------------------------------------------
+    match /billing_config/{settingId} {
+      allow get: if settingId == 'access' && isEmailVerified();
+      allow list, create, update, delete: if false;
+    }
+
     match /platform_settings/{settingId} {
       allow get: if isEmailVerified() && settingId == 'onboarding';
       allow list: if false;
