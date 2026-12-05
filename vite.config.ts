@@ -69,6 +69,8 @@ export default defineConfig(({ command }) => {
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           // Never serve a cached HTML shell: authenticated hotel workflows require a live connection.
           globPatterns: ['**/*.{js,css,ico,png,svg,woff,woff2}'],
+          // Recovery scripts must always come from the network, not precache.
+          globIgnores: ['**/registerSW.js', '**/recover-worker.js'],
           navigateFallback: null,
           cleanupOutdatedCaches: true,
           skipWaiting: false,
