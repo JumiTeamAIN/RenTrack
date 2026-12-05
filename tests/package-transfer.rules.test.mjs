@@ -82,3 +82,26 @@ for (const [label,role,mode,allowed,omitAudit,omitItem] of [
  if(allowed){await batch.commit();assert.equal((await adminDb.doc('hotels/'+hotel+'/guest_claims/'+id).get()).data().claimStatus,'Open');if(mode==='unlink')assert.equal((await adminDb.doc('hotels/'+hotel+'/lost_found/'+item).get()).data().linkedClaimId,undefined);}
  else await denied(batch.commit());
 });
+
+for(const [label,settings,email,allowed] of [
+ ['missing settings',null,'new@example.com',false],
+ ['closed onboarding',{liveOnboardingEnabled:false,allowedAdminEmails:['new@example.com']},'new@example.com',false],
+ ['legacy open settings',{liveOnboardingEnabled:true,requireAdminApprovalForNewHotels:false,allowedAdminEmails:[]},'new@example.com',false],
+ ['approved pilot',{liveOnboardingEnabled:true,requireAdminApprovalForNewHotels:true,allowedAdminEmails:['new@example.com']},'new@example.com',true],
+]) test('commercial gate '+label,async()=>{
+ const uid='new',id='htl_commercial_test',settingsRef=adminDb.doc('platform_settings/onboarding');
+ await adminDb.doc('hotels/'+id+'/employees/'+uid).delete();
+ await adminDb.doc('hotels/'+id).delete();
+ if(settings) await settingsRef.set(settings);else await settingsRef.delete();
+ const db=dbFor(uid),batch=writeBatch(db);
+ batch.set(doc(db,'hotels',id),{id,name:'QA Hotel',address:'',timezone:'America/New_York',brandColor:'#0A192F',isDemo:false,ownerUid:uid,departments:['Front Desk'],itemCategories:['Other'],defaultRetentionDays:90,categoryRetentionDays:{},signatureRequiredForRelease:true,notificationEmailEnabled:false,aiModel:'gemini-4-hydrogen',aiMonthlyLimit:1000,aiEnabled:true,aiUsageMonthKey:'2026-12',aiUsageCount:0,subscriptionTier:'trial',createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+ batch.set(doc(db,'hotels',id,'employees',uid),{uid,hotelId:id,email,displayName:'QA Admin',role:'hotel_admin',department:'Front Desk',status:'active',createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+ if(allowed)await batch.commit();else await denied(batch.commit());
+});
+test('hotel administrator cannot self-upgrade subscription tier',async()=>{
+ const id='htl_commercial_test';
+ const prior=await adminDb.doc('hotels/'+id).get();
+ assert.equal(prior.exists,true);
+ await adminDb.doc('hotels/'+id+'/employees/admin').set({uid:'admin',hotelId:id,role:'hotel_admin',status:'active'});
+ await denied(updateDoc(doc(dbFor('admin'),'hotels',id),{subscriptionTier:'enterprise',updatedAt:serverTimestamp()}));
+});
