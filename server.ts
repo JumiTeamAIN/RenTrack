@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import {creditStore} from './server/creditStore.ts';
+import {meteredAi,CreditGateError} from './server/meteredAi.ts';
 import {testCheckoutConfig,createTestCheckout} from './server/testCheckout.ts';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -161,6 +163,7 @@ function runReliableAi<T>(endpoint: string, primary: string, operation: (attempt
 }
 
 function sendAiFailure(res: Response, error: unknown, manual: string) {
+  if(error instanceof CreditGateError){res.status(error.code==='AI_CREDITS_EXHAUSTED'?402:error.code==='AI_REQUEST_DUPLICATE'?409:503).json({code:error.code,error:'AI credit request unavailable. '+manual});return;}
   const code = classifyFoundItemError(error);
   const messages: Record<string, string> = {
     AI_TIMEOUT: 'AI processing timed out.',
@@ -377,6 +380,19 @@ async function authorizePaidOperation(req: AuthenticatedRequest,res: Response,ho
     if(grant.ok && ['pilot','trialing','active','grace'].includes(String(grant.data.status)) && typeof grant.data.validUntil==='string' && Date.parse(grant.data.validUntil)>Date.now())return true;
     res.status(403).json({error:'Property subscription or pilot access is inactive. Contact your hotel administrator.',code:'BILLING_ACCESS_REQUIRED'});return false;
   }catch{res.status(503).json({error:'Unable to verify property billing access.'});return false;}
+}
+
+// Only an explicitly enabled, server-owned property allowlist may enter metering.
+async function runCreditMetered<T>(hotelId:string,uid:string,kind:string,key:string,task:()=>Promise<T>):Promise<T>{
+ if(process.env.RENTRACK_AI_CREDIT_ENFORCEMENT!=='true')return task();
+ const allowed=(process.env.RENTRACK_AI_CREDIT_PROPERTIES||'').split(',').map(x=>x.trim()).filter(Boolean);
+ if(!allowed.includes(hotelId))return task();
+ if(!adminApp||firestoreDatabaseId==='(default)')throw new CreditGateError('AI_CREDIT_UNAVAILABLE');
+ const db=getFirestore(adminApp,firestoreDatabaseId);
+ // Transactional store rechecks live property, membership and server-owned plan.
+ const store=creditStore(db,hotelId);
+ const id=crypto.createHash('sha256').update(JSON.stringify([hotelId,uid,kind,key])).digest('hex');
+ return meteredAi({reserve:()=>store.reserveAuthorizedOperation(id,uid),settle:success=>store.settleOperation(id,success)},task);
 }
 
 async function createApp() {
@@ -1129,12 +1145,12 @@ async function createApp() {
     const model = resolveModel(modelOverride);
     const dedupeKey =
       typeof idempotencyKey === 'string' && idempotencyKey.length > 0
-        ? `pkg:${uid}:${idempotencyKey.slice(0, 80)}`
-        : `pkg:${uid}:${hashPayload(validated.cleanBase64.slice(0, 4096) + cleanBarcodeHint)}`;
+        ? `pkg:${hotelId}:${uid}:${idempotencyKey.slice(0, 80)}:${hashPayload(JSON.stringify([model,validated.cleanBase64,cleanBarcodeHint]))}`
+        : `pkg:${hotelId}:${uid}:${hashPayload(JSON.stringify([model,validated.cleanBase64,cleanBarcodeHint]))}`;
 
     try {
       const result = await runWithDedupe(dedupeKey, () =>
-        runReliableAi('extract-package', model, async ({model, signal}) => {
+        runCreditMetered(hotelId,uid,'package',typeof idempotencyKey==='string'&&idempotencyKey.length? idempotencyKey.slice(0,80):crypto.randomUUID(),()=>runReliableAi('extract-package', model, async ({model, signal}) => {
           const response: GenerateContentResponse = await ai.models.generateContent({
             model,
             contents: {
@@ -1243,7 +1259,7 @@ async function createApp() {
               : [],
             modelUsed: model,
           };
-        })
+        }))
       );
 
       res.json(result);
@@ -1338,7 +1354,7 @@ async function createApp() {
 
     try {
       const result = await runWithDedupe(dedupeKey, () =>
-        runReliableAi('analyze-found-item', model, async ({model, includeTags, signal}) => {
+        runCreditMetered(hotelId,uid,'found-item',typeof idempotencyKey==='string'&&idempotencyKey.length?idempotencyKey.slice(0,80):crypto.randomUUID(),()=>runReliableAi('analyze-found-item', model, async ({model, includeTags, signal}) => {
           const response: GenerateContentResponse = await ai.models.generateContent({
             model,
             contents: {
@@ -1481,7 +1497,7 @@ async function createApp() {
               typeof parsed.sensitiveReason === 'string' ? parsed.sensitiveReason.slice(0, 200).trim() : '',
             modelUsed: model,
           };
-        }, true)
+        }, true))
       );
 
       res.json(result);
@@ -1576,7 +1592,7 @@ async function createApp() {
     const cleanQuery = query.trim().replace(/[\r\n]/g, ' ');
 
     try {
-      const result = await runReliableAi('search-lost-found', model, async ({model, signal}) => {
+      const result = await runCreditMetered(hotelId,uid,'search',crypto.randomUUID(),()=>runReliableAi('search-lost-found', model, async ({model, signal}) => {
         const response: GenerateContentResponse = await ai.models.generateContent({
           model,
           contents: JSON.stringify({
@@ -1641,7 +1657,7 @@ async function createApp() {
           disclaimer: 'AI match suggestions are assistive only. Staff must verify ownership before release.',
           modelUsed: model,
         };
-      }, false, 25000);
+      }, false, 25000));
 
       res.json(result);
     } catch (err) {
