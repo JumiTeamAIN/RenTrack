@@ -1704,8 +1704,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <label className="flex items-start gap-2.5 text-xs font-medium text-slate-800 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={requireAdminApproval}
-                  onChange={(e) => setRequireAdminApproval(e.target.checked)}
+                  checked={true}
+                  disabled
                   className="w-4 h-4 rounded border-slate-300 mt-0.5"
                 />
                 <span>
