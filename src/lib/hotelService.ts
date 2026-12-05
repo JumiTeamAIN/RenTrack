@@ -441,8 +441,8 @@ export async function createPackageRecord(params: {
     aiExtracted: params.aiExtracted,
     barcodeDetected: params.barcodeDetected,
     receivedByUid: params.actor.uid,
-    receivedByName: clampStr(params.actor.displayName, BLUEPRINT_LIMITS.nameMax),
-    receivedDepartment: clampStr(params.actor.department, 80),
+    receivedByName: clampStr(params.actor.displayName, BLUEPRINT_LIMITS.nameMax) || 'Staff',
+    receivedDepartment: clampStr(params.actor.department, 80) || 'Front Desk',
     receivedDateKey: dateKey,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -936,29 +936,26 @@ export async function linkClaimToFoundItem(params: {
   item: LostFoundItem;
   actor: EmployeeRecord;
 }): Promise<void> {
-  const batch = writeBatch(db);
-  batch.update(doc(db, 'hotels', params.hotelId, 'guest_claims', params.claim.id), {
-    linkedItemId: params.item.id,
-    claimStatus: 'Matched',
-    updatedAt: serverTimestamp(),
-  });
-  batch.update(doc(db, 'hotels', params.hotelId, 'lost_found', params.item.id), {
-    linkedClaimId: params.claim.id,
-    status: params.item.status === 'Unclaimed' ? 'Claim Pending' : params.item.status,
-    updatedAt: serverTimestamp(),
-  });
+  const claimRef = doc(db, 'hotels', params.hotelId, 'guest_claims', params.claim.id);
+  const itemRef = doc(db, 'hotels', params.hotelId, 'lost_found', params.item.id);
   const audit = buildAuditLogEntry({
-    hotelId: params.hotelId,
-    entityType: 'guest_claim',
-    entityId: params.claim.id,
-    action: 'claim_linked',
-    actor: params.actor,
+    hotelId: params.hotelId, entityType: 'guest_claim', entityId: params.claim.id,
+    action: 'claim_linked', actor: params.actor,
     summary: `Linked guest claim ${params.claim.id} to ${params.item.itemCode}`,
   });
-  batch.set(doc(db, 'hotels', params.hotelId, 'audit_logs', audit.id), audit.data);
-
   try {
-    await batch.commit();
+    await runTransaction(db, async tx => {
+      const [claimSnap, itemSnap] = await Promise.all([tx.get(claimRef), tx.get(itemRef)]);
+      const claim = claimSnap.data(), item = itemSnap.data();
+      if (!claim || !item || claim.hotelId !== params.hotelId || item.hotelId !== params.hotelId
+        || claim.linkedItemId || item.linkedClaimId
+        || !['Open','Potential Match'].includes(claim.claimStatus)
+        || !['Unclaimed','Potential Match','Claim Pending','Transferred'].includes(item.status))
+        throw new Error('Claim or item is no longer available for linking. Refresh and review.');
+      tx.update(claimRef, {linkedItemId: params.item.id, claimStatus: 'Matched', updatedAt: serverTimestamp()});
+      tx.update(itemRef, {linkedClaimId: params.claim.id, status: 'Claim Pending', updatedAt: serverTimestamp()});
+      tx.set(doc(db, 'hotels', params.hotelId, 'audit_logs', audit.id), audit.data);
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `hotels/${params.hotelId}/guest_claims/${params.claim.id}`);
   }
