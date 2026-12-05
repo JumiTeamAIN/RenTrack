@@ -1349,7 +1349,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
               <div className="flex flex-wrap gap-1 p-1 bg-slate-100 rounded-lg">
                 <button
                   type="button"
-                  onClick={() => setDrawerTab('details')}
+                  onClick={() => { if (!drawerBusy) { setDrawerError(null); setDrawerTab('details'); } }}
                   className={`px-3 py-1.5 rounded-md text-xs font-medium min-h-[36px] ${
                     drawerTab === 'details' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
                   }`}
@@ -1360,7 +1360,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                   <>
                     <button
                       type="button"
-                      onClick={() => setDrawerTab('release')}
+                      onClick={() => { if (!drawerBusy) { setDrawerError(null); setDrawerTab('release'); } }}
                       className={`px-3 py-1.5 rounded-md text-xs font-medium min-h-[36px] ${
                         drawerTab === 'release'
                           ? 'bg-teal-600 text-white shadow-sm'
@@ -1371,7 +1371,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setDrawerTab('transfer')}
+                      onClick={() => { if (!drawerBusy) { setDrawerError(null); setDrawerTab('transfer'); } }}
                       className={`px-3 py-1.5 rounded-md text-xs font-medium min-h-[36px] ${
                         drawerTab === 'transfer'
                           ? 'bg-white text-slate-900 shadow-sm'
@@ -1382,7 +1382,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setDrawerTab('link')}
+                      onClick={() => { if (!drawerBusy) { setDrawerError(null); setDrawerTab('link'); } }}
                       className={`px-3 py-1.5 rounded-md text-xs font-medium min-h-[36px] ${
                         drawerTab === 'link' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
                       }`}
@@ -1392,7 +1392,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                     {canApproveDisposition && (
                       <button
                         type="button"
-                        onClick={() => setDrawerTab('disposition')}
+                        onClick={() => { if (!drawerBusy) { setDrawerError(null); setDrawerTab('disposition'); } }}
                         className={`px-3 py-1.5 rounded-md text-xs font-medium min-h-[36px] ${
                           drawerTab === 'disposition'
                             ? 'bg-amber-700 text-white shadow-sm'
@@ -1618,6 +1618,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                     e.preventDefault();
                     const claim = claims.find((c) => c.id === selectedClaimIdToLink);
                     if (!claim || !canReviewClaim(claim) || claim.hotelId !== hotel.id || !isAvailableClaimItem(selectedItem, hotel.id) || drawerBusy) return;
+                    setDrawerError(null);
                     setDrawerBusy(true);
                     linkClaimToFoundItem({
                       hotelId: hotel.id,
@@ -1674,6 +1675,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                       setDrawerError('Recipient signature is required by property policy.');
                       return;
                     }
+                    setDrawerError(null);
                     setDrawerBusy(true);
                     releaseLostFoundItem({
                       hotelId: hotel.id,
@@ -1765,6 +1767,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                   onSubmit={(e) => {
                     e.preventDefault();
                     if (drawerBusy) return;
+                    setDrawerError(null);
                     setDrawerBusy(true);
                     approveItemDisposition({
                       hotelId: hotel.id,
