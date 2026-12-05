@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import {testCheckoutConfig,createTestCheckout} from './server/testCheckout.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -425,6 +426,19 @@ async function createApp() {
       defaultModel: DEFAULT_AI_MODEL,
       supportedModels: Array.from(ALLOWED_MODELS),
     });
+  });
+
+  // Owner-only sandbox checkout; no entitlement is issued by this endpoint.
+  app.post('/api/billing/test-checkout', requireFirebaseAuth, async (req: AuthenticatedRequest,res) => {
+    const config=testCheckoutConfig(process.env);
+    if(!config){res.status(503).json({error:'Test checkout disabled.'});return;}
+    const user=req.authUser;
+    if(!user || user.email?.toLowerCase()!=='jumi@teamain.org'){res.status(403).json({error:'Platform owner testing only.'});return;}
+    const attempt=req.body?.attempt;
+    if(typeof attempt!=='string' || !/^[a-f0-9-]{36}$/.test(attempt)){res.status(400).json({error:'Invalid checkout attempt.'});return;}
+    if(!checkRateLimit('billing-test:'+user.uid,5,60000)){res.status(429).json({error:'Try again later.'});return;}
+    try{const url=await createTestCheckout(config,user.uid,user.email!,attempt);res.setHeader('Cache-Control','no-store');res.json({url,testMode:true});}
+    catch{res.status(502).json({error:'Test checkout unavailable. Verify sandbox configuration.'});}
   });
 
   // Privileged Employee Invitation Email Delivery (Hotel Admin Own-Account Gmail OAuth)
