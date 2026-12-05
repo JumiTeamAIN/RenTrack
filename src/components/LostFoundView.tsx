@@ -27,6 +27,8 @@ import {
   createLostFoundItem,
   linkClaimToFoundItem,
   closeGuestClaim,
+  recordClaimFollowup,
+  reviseClaimMatch,
   releaseLostFoundItem,
   transferLostFoundLocation,
 } from '../lib/hotelService';
@@ -36,6 +38,7 @@ import {
   type CompressedImage,
 } from '../lib/imageUtils';
 import type {
+  AuditLogEntry,
   EmployeeRecord,
   GuestClaimReport,
   HotelProperty,
@@ -55,6 +58,7 @@ interface LostFoundViewProps {
   effectiveRole: UserRole;
   items: LostFoundItem[];
   claims: GuestClaimReport[];
+  auditLogs?: AuditLogEntry[];
   storageLocations: StorageLocation[];
   openLogSignal: number;
   simulateOutage: boolean;
@@ -79,6 +83,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
   effectiveRole,
   items,
   claims,
+  auditLogs = [],
   storageLocations,
   openLogSignal,
   simulateOutage,
@@ -132,11 +137,19 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
   const [reviewClaimId, setReviewClaimId] = useState<string | null>(null);
   const [claimHistory, setClaimHistory] = useState(false);
   const [closureReason, setClosureReason] = useState('');
+  const [closureCategory, setClosureCategory] = useState('Guest found item independently');
+  const [followupKind, setFollowupKind] = useState('Guest contacted');
+  const [followupNotes, setFollowupNotes] = useState('');
+  const [lifecycleReason, setLifecycleReason] = useState('');
+  const [claimNotice, setClaimNotice] = useState('');
   const [closureBusy, setClosureBusy] = useState(false);
   const [closureError, setClosureError] = useState('');
   const activeClaims = claims.filter(c => !['Closed', 'Resolved'].includes(c.claimStatus));
   const visibleClaims = claimHistory ? claims.filter(c => ['Closed', 'Resolved'].includes(c.claimStatus)) : activeClaims;
-  const reviewClaim = claims.find(c => c.id === reviewClaimId);
+  const reviewClaim = claims.find(c => c.id === reviewClaimId && c.hotelId === hotel.id);
+  const reviewItem = items.find(i => i.id === reviewClaim?.linkedItemId && i.hotelId === hotel.id);
+  const canReviseClaim = effectiveRole !== 'associate' && employee.role !== 'associate';
+  const claimActivity = auditLogs.filter(a => a.hotelId === hotel.id && a.entityType === 'guest_claim' && a.entityId === reviewClaimId);
   const claimMatches = useMemo(() => reviewClaim ? rankClaimMatches(reviewClaim, items, hotel.id) : [], [reviewClaim, items, hotel.id]);
   const [guestName, setGuestName] = useState('');
   const [contactInfo, setContactInfo] = useState('');
@@ -149,6 +162,8 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
 
   // Detail Drawer
   const [selectedItem, setSelectedItem] = useState<LostFoundItem | null>(null);
+  const itemClaim = claims.find(c => c.hotelId === hotel.id && c.id === selectedItem?.linkedClaimId);
+  const eligibleClaims = claims.filter(c => c.hotelId === hotel.id && canReviewClaim(c));
   const [drawerTab, setDrawerTab] = useState<'details' | 'transfer' | 'release' | 'disposition' | 'link'>('details');
   const [transferLocId, setTransferLocId] = useState('');
   const [transferStatus, setTransferStatus] = useState<LostFoundStatus>('Transferred');
@@ -414,6 +429,9 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
     });
   }, [items, searchQuery, categoryFilter, statusFilter, soon]);
 
+  const openClaimReview = (claim: GuestClaimReport) => {
+    setSelectedItem(null); setClosureReason(''); setClosureError(''); setClosureCategory('Guest found item independently'); setFollowupNotes(''); setFollowupKind('Guest contacted'); setLifecycleReason(''); setClaimNotice(''); setReviewClaimId(claim.id);
+  };
   const openDrawer = (item: LostFoundItem) => {
     if (attachmentBusyRef.current) return;
     setAttachmentMessage('');
@@ -800,7 +818,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                         {claim.claimStatus}
                       </span>
                       {matches.length > 0 && <span className="text-xs text-amber-800 font-semibold">{matches.length} possible match{matches.length === 1 ? '' : 'es'}</span>}
-                      <button type="button" onClick={() => {setClosureReason(''); setClosureError(''); setReviewClaimId(claim.id);}} className="px-3 py-2 rounded-lg border border-teal-300 text-sm font-semibold text-teal-800 min-h-[44px] hover:bg-teal-50">{['Closed','Resolved'].includes(claim.claimStatus) ? 'View history' : 'Review Claim'}</button>
+                      <button type="button" onClick={() => openClaimReview(claim)} className="px-3 py-2 rounded-lg border border-teal-300 text-sm font-semibold text-teal-800 min-h-[44px] hover:bg-teal-50">{['Closed','Resolved'].includes(claim.claimStatus) ? 'View history' : 'Review Claim'}</button>
                       {linkedItem && (
                         <button
                           type="button"
@@ -841,17 +859,43 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                   e.preventDefault();
                   if (closureBusy || !closureReason.trim()) return;
                   setClosureBusy(true); setClosureError('');
-                  try { await closeGuestClaim({hotelId: hotel.id, claim: reviewClaim, reason: closureReason, actor: employee}); setReviewClaimId(null); }
+                  try { await closeGuestClaim({hotelId: hotel.id, claim: reviewClaim, reason: closureCategory + ': ' + closureReason, actor: employee}); setReviewClaimId(null); }
                   catch (err) { setClosureError(getFriendlyErrorMessage(err,'Unable to close claim.')); }
                   finally {setClosureBusy(false);}
                 }}>
                   <h3 className="font-semibold">Close claim without a match</h3>
                   <p className="text-xs text-slate-600">Use if the item was not located, the guest withdrew the claim, or the report was entered in error. History is preserved.</p>
-                  <label className="block text-sm">Closure reason (required)<textarea required maxLength={400} value={closureReason} onChange={e => setClosureReason(e.target.value)} className="block w-full border rounded-lg p-2 mt-1" /></label>
+                  <label className="block text-sm">Closure reason<select value={closureCategory} onChange={e=>setClosureCategory(e.target.value)} className="block w-full border rounded-lg p-2">{['Guest found item independently','Guest withdrew claim','Item not located','Duplicate report','Report entered in error','Other'].map(v=><option key={v}>{v}</option>)}</select></label>
+                  <label className="block text-sm">Closure notes (required)<textarea required maxLength={320} value={closureReason} onChange={e => setClosureReason(e.target.value)} className="block w-full border rounded-lg p-2 mt-1" /></label>
                   {closureError && <p role="alert" className="text-sm text-red-700">{closureError}</p>}
                   <button type="submit" disabled={closureBusy || !closureReason.trim()} className="w-full rounded-lg bg-teal-700 text-white p-3 disabled:opacity-50">{closureBusy ? 'Closing...' : 'Close claim'}</button>
                 </form>
               )}
+              {claimNotice && <p role="status" className="text-sm text-teal-800">{claimNotice}</p>}
+              {reviewClaim.linkedItemId && <section className="rounded-xl border p-4 space-y-3 text-sm">
+                <h3 className="font-semibold">Linked found item</h3>
+                {reviewItem ? <><p>{reviewItem.itemType} · {reviewItem.itemCode}</p><p>{reviewItem.status} · {reviewItem.storageLocationName}</p>
+                  <button type="button" disabled={closureBusy} onClick={()=>{setReviewClaimId(null);openDrawer(reviewItem);}} className="underline text-teal-800">View found item</button>
+                  {reviewClaim.claimStatus==='Matched' && !isTerminalItem(reviewItem.status) && <button type="button" disabled={closureBusy} onClick={()=>{setReviewClaimId(null);openDrawer(reviewItem);setReleasedToName(reviewClaim.guestName);setDrawerTab('release');}} className="block w-full rounded-lg bg-teal-700 text-white p-3">Release item to guest</button>}
+                </> : <p>Linked record unavailable. Ask a manager to review.</p>}
+              </section>}
+              {['Open','Potential Match','Matched'].includes(reviewClaim.claimStatus) && <form className="rounded-xl border p-4 space-y-3" onSubmit={async e=>{e.preventDefault(); if(closureBusy || !followupNotes.trim())return; setClosureBusy(true);setClosureError('');setClaimNotice('');try{await recordClaimFollowup({hotelId:hotel.id,claim:reviewClaim,kind:followupKind,notes:followupNotes,actor:employee});setFollowupNotes('');setClaimNotice('Follow-up recorded.');}catch(err){setClosureError(getFriendlyErrorMessage(err,'Unable to record follow-up.'));}finally{setClosureBusy(false);}}}>
+                <h3 className="font-semibold">Guest communication & return arrangements</h3>
+                <p className="text-xs text-slate-600">Record completed contact attempts or pickup/shipment plans. No email, SMS or reminder is sent.</p>
+                <select aria-label="Activity type" value={followupKind} onChange={e=>setFollowupKind(e.target.value)} className="w-full border rounded-lg p-2">{['Guest contacted','Contact attempted','Pickup arranged','Shipment arranged','Follow-up note'].map(v=><option key={v}>{v}</option>)}</select>
+                <textarea aria-label="Activity notes" required maxLength={320} value={followupNotes} onChange={e=>setFollowupNotes(e.target.value)} placeholder="Contact method, outcome, pickup time or shipment arrangements" className="w-full border rounded-lg p-2"/>
+                <button disabled={closureBusy || !followupNotes.trim()} className="w-full border rounded-lg p-2">Record activity</button>
+              </form>}
+              {canReviseClaim && ((reviewClaim.claimStatus==='Closed' && !reviewClaim.linkedItemId) || (reviewClaim.claimStatus==='Matched' && reviewItem && !isTerminalItem(reviewItem.status))) && <form className="rounded-xl border border-amber-300 p-4 space-y-3" onSubmit={async e=>{e.preventDefault();if(closureBusy || !lifecycleReason.trim() || !window.confirm('Confirm this documented claim change?'))return;setClosureBusy(true);setClosureError('');try{await reviseClaimMatch({hotelId:hotel.id,claim:reviewClaim,action:reviewClaim.claimStatus==='Closed'?'reopen':'unlink',reason:lifecycleReason,actor:employee});setLifecycleReason('');setClaimHistory(false);setClaimNotice('Claim reopened.');}catch(err){setClosureError(getFriendlyErrorMessage(err,'Unable to change claim.'));}finally{setClosureBusy(false);}}}>
+                <h3 className="font-semibold">{reviewClaim.claimStatus==='Closed'?'Reopen closed claim':'Remove incorrect match'}</h3>
+                <textarea required aria-label="Reason for claim change" maxLength={250} value={lifecycleReason} onChange={e=>setLifecycleReason(e.target.value)} placeholder="Required reason" className="w-full border rounded-lg p-2"/>
+                <button disabled={closureBusy || !lifecycleReason.trim()} className="w-full border rounded-lg p-2">{reviewClaim.claimStatus==='Closed'?'Reopen claim':'Remove match and reopen claim'}</button>
+              </form>}
+              {closureError && <p role="alert" className="text-sm text-red-700">{closureError}</p>}
+              <section className="space-y-2"><h3 className="font-semibold">Claim activity history</h3>
+                {claimActivity.length===0 && <p className="text-sm text-slate-500">No claim activity available in the current audit feed.</p>}
+                {claimActivity.map(a=><div key={a.id} className="border rounded-lg p-3 text-sm"><p>{a.summary}</p><p className="text-xs text-slate-500">{a.actorName} · {formatShortDateTime(a.createdAt)}</p></div>)}
+              </section>
               {canReviewClaim(reviewClaim) ? (
                 <div className="space-y-3">
                   <h3 className="font-bold text-slate-900">Possible inventory matches ({claimMatches.length})</h3>
@@ -865,12 +909,12 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                         <p className="font-semibold text-sm">{item.itemType} · {item.itemCode}</p>
                         <p className="text-xs text-slate-600">{item.dateFound} · {item.locationFound}</p>
                         <p className="text-xs text-teal-800">{reasons.join(' · ')}</p>
-                        <button type="button" onClick={() => { setReviewClaimId(null); openDrawer(item); setSelectedClaimIdToLink(reviewClaim.id); }} className="text-sm font-semibold text-teal-800 min-h-[44px]">Review found item</button>
+                        <button type="button" onClick={() => { setReviewClaimId(null); openDrawer(item); setSelectedClaimIdToLink(reviewClaim.id); setDrawerTab('link'); }} className="text-sm font-semibold text-teal-800 min-h-[44px]">Review found item</button>
                       </div>
                     </div>
                   ))}
                 </div>
-              ) : <p className="text-sm text-slate-600">This claim is no longer available for matching. Review its linked item from the claim list.</p>}
+              ) : <p className="text-sm text-slate-600">{reviewClaim.claimStatus==='Closed'?'This claim is closed.':reviewClaim.claimStatus==='Resolved'?'This claim is resolved.':'This claim is already matched. Use the linked item to arrange return.'}</p>}
             </div>
           </section>
         </div>
@@ -1616,7 +1660,8 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                 </form>
               )}
 
-              {drawerTab === 'link' && (
+              {drawerTab === 'link' && selectedItem.linkedClaimId && <section className="border rounded-xl p-4 space-y-3 text-sm"><h3 className="font-semibold">Already linked to guest claim</h3>{itemClaim ? <><p>{itemClaim.guestName} · {itemClaim.claimStatus}</p><p>{itemClaim.itemDescription}</p><button type="button" onClick={()=>openClaimReview(itemClaim)} className="underline text-teal-800">Review linked claim</button></> : <p>Linked claim unavailable.</p>}{!isTerminalItem(selectedItem.status) && <button type="button" onClick={()=>{setDrawerTab('release');if(itemClaim)setReleasedToName(itemClaim.guestName);}} className="block w-full bg-teal-700 text-white rounded-lg p-3">Release to guest</button>}</section>}
+              {drawerTab === 'link' && !selectedItem.linkedClaimId && (
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
@@ -1631,7 +1676,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                       item: selectedItem,
                       actor: employee,
                     })
-                      .then(() => setSelectedItem(null))
+                      .then(() => {openClaimReview(claim);setClaimNotice('Claim linked successfully. Arrange return or release the item when ready.');})
                       .catch((err) =>
                         setDrawerError(getFriendlyErrorMessage(err, 'Unable to link guest claim right now.'))
                       )
@@ -1642,8 +1687,8 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                   <div className="text-xs text-slate-600">
                     Link a verified guest missing item report to {selectedItem.itemCode}.
                   </div>
-                  {claims.length === 0 ? (
-                    <div className="text-xs text-slate-500">No guest claim reports available.</div>
+                  {eligibleClaims.length === 0 ? (
+                    <div className="text-xs text-slate-500">No eligible unmatched claims are available.</div>
                   ) : (
                     <>
                       <select
@@ -1652,7 +1697,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                         className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm bg-white min-h-[44px]"
                       >
                         <option value="">Select a verified claim</option>
-                        {claims.filter(c => c.hotelId === hotel.id && canReviewClaim(c)).map((c) => (
+                        {eligibleClaims.map((c) => (
                           <option key={c.id} value={c.id}>
                             {c.guestName} — {c.itemDescription.slice(0, 60)}
                           </option>
@@ -1661,7 +1706,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                       <button
                         type="submit"
                         disabled={drawerBusy || !selectedClaimIdToLink || !isAvailableClaimItem(selectedItem, hotel.id)}
-                        className="inline-flex items-center justify-center gap-2 w-full py-3 rounded-xl bg-teal-600 text-white text-sm font-semibold min-h-[48px]"
+                        className="inline-flex items-center justify-center gap-2 w-full py-3 rounded-xl bg-teal-600 text-white text-sm font-semibold min-h-[48px] disabled:opacity-50"
                       >
                         <Link2 className="w-4 h-4" />
                         <span>{drawerBusy ? 'Linking...' : 'Link Guest Claim to Item'}</span>
