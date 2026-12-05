@@ -1,3 +1,4 @@
+import { matchesFoundMetric } from '../lib/dashboardFilters';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -57,6 +58,7 @@ interface LostFoundViewProps {
   claims: GuestClaimReport[];
   storageLocations: StorageLocation[];
   openLogSignal: number;
+  dashboardMetric?: string;
   simulateOutage: boolean;
 }
 
@@ -81,13 +83,14 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
   claims,
   storageLocations,
   openLogSignal,
+  dashboardMetric,
   simulateOutage,
 }) => {
   const [subTab, setSubTab] = useState<'inventory' | 'claims'>('inventory');
   const [viewMode, setViewMode] = useState<'gallery' | 'table'>('gallery');
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState('open');
+  const [statusFilter, setStatusFilter] = useState(['unclaimed','retention','attention'].includes(dashboardMetric ?? '') ? dashboardMetric! : 'open');
 
   // Log Found Item modal
   const [logOpen, setLogOpen] = useState(false);
@@ -384,9 +387,8 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
     return items.filter((item) => {
       if (statusFilter === 'open') {
         if (['Claimed', 'Shipped', 'Donated', 'Disposed'].includes(item.status)) return false;
-      } else if (statusFilter === 'retention') {
-        if (['Claimed', 'Shipped', 'Donated', 'Disposed'].includes(item.status)) return false;
-        if (item.retentionDeadline > soon) return false;
+      } else if (statusFilter === 'retention' || statusFilter === 'unclaimed' || statusFilter === 'attention') {
+        if (!matchesFoundMetric(item, statusFilter, today, soon)) return false;
       } else if (statusFilter !== 'all' && item.status !== statusFilter) {
         return false;
       }
@@ -412,7 +414,7 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
       }
       return true;
     });
-  }, [items, searchQuery, categoryFilter, statusFilter, soon]);
+  }, [items, searchQuery, categoryFilter, statusFilter, today, soon]);
 
   const openDrawer = (item: LostFoundItem) => {
     if (attachmentBusyRef.current) return;
@@ -628,7 +630,9 @@ export const LostFoundView: React.FC<LostFoundViewProps> = ({
                 aria-label="Filter by status"
                 className="px-3 py-2 rounded-lg border border-slate-200 text-xs bg-slate-50 min-h-[44px]"
               >
-                <option value="open">Open / Unclaimed</option>
+                <option value="open">All Open Items</option>
+                <option value="unclaimed">Unclaimed / Match Pending</option>
+                <option value="attention">Needs Attention</option>
                 <option value="retention">Approaching / Past Retention</option>
                 <option value="all">All Statuses</option>
                 {LF_STATUSES.map((s) => (

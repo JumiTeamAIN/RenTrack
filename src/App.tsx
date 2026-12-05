@@ -151,7 +151,8 @@ function MainApp() {
 
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [searchPrefill, setSearchPrefill] = useState('');
-  const [packageReceivedToday, setPackageReceivedToday] = useState(false);
+  const [packageMetric, setPackageMetric] = useState<string | undefined>();
+  const [foundMetric, setFoundMetric] = useState<string | undefined>();
   const [openPkgScannerSignal, setOpenPkgScannerSignal] = useState(0);
   const [openLfLogSignal, setOpenLfLogSignal] = useState(0);
   const [demoRoleOverride, setDemoRoleOverride] = useState<UserRole | null>(null);
@@ -656,7 +657,8 @@ function MainApp() {
     hotel.isDemo && demoRoleOverride ? demoRoleOverride : employee.role;
 
   const handleNavigate = (tab: NavTab, prefill?: string) => {
-    setPackageReceivedToday(tab === 'packages' && prefill === 'received-today');
+    setPackageMetric(tab === 'packages' ? prefill : undefined);
+    setFoundMetric(tab === 'lost_found' ? prefill : undefined);
     if (tab === 'search' && prefill !== undefined) {
       setSearchPrefill(prefill);
     }
@@ -690,11 +692,12 @@ function MainApp() {
           claims={claims}
           auditLogs={auditLogs}
           onStartScanPackage={() => {
-            setPackageReceivedToday(false);
+            setPackageMetric(undefined);
             setActiveTab('packages');
             setOpenPkgScannerSignal((n) => n + 1);
           }}
           onStartLogFoundItem={() => {
+            setFoundMetric(undefined);
             setActiveTab('lost_found');
             setOpenLfLogSignal((n) => n + 1);
           }}
@@ -711,7 +714,8 @@ function MainApp() {
           storageLocations={storageLocations}
           employees={employees}
           openScannerSignal={openPkgScannerSignal}
-          receivedToday={packageReceivedToday}
+          key={`${hotel.id}:${packageMetric ?? 'default'}`}
+          dashboardMetric={packageMetric}
           simulateOutage={simulateOutage}
         />
       )}
@@ -724,6 +728,8 @@ function MainApp() {
           items={lostFound}
           claims={claims}
           storageLocations={storageLocations}
+          key={`${hotel.id}:${foundMetric ?? 'default'}`}
+          dashboardMetric={foundMetric}
           openLogSignal={openLfLogSignal}
           simulateOutage={simulateOutage}
         />

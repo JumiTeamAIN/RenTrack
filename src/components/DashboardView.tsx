@@ -1,3 +1,4 @@
+import { matchesPackageMetric, matchesFoundMetric, isPackageAttention } from '../lib/dashboardFilters';
 import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
@@ -44,46 +45,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigate,
 }) => {
   const [quickSearch, setQuickSearch] = useState('');
+  const [attentionOpen, setAttentionOpen] = useState(false);
   const today = todayDateKey();
   const soonDate = addDaysDateKey(today, 14);
 
   const metrics = useMemo(() => {
-    const receivedToday = packages.filter((p) => p.receivedDateKey === today).length;
-    const awaitingPickup = packages.filter(
-      (p) => p.status === 'Received' || p.status === 'Awaiting Pickup' || p.status === 'Transferred'
-    ).length;
-    const collectedToday = packages.filter((p) => {
-      if (p.status !== 'Collected') return false;
-      const rel = toDate(p.releasedAt);
-      if (!rel) return false;
-      return rel.toISOString().slice(0, 10) === today;
-    }).length;
-
-    const unclaimedItems = lostFound.filter(
-      (item) =>
-        item.status === 'Unclaimed' ||
-        item.status === 'Potential Match' ||
-        item.status === 'Claim Pending' ||
-        item.status === 'Transferred'
-    );
-
-    const approachingRetention = lostFound.filter((item) => {
-      if (['Claimed', 'Shipped', 'Donated', 'Disposed'].includes(item.status)) return false;
-      return item.retentionDeadline <= soonDate;
-    });
-
-    const managementAttention = [
-      ...packages.filter((p) => p.status === 'Exception / Investigation'),
-      ...lostFound.filter((i) => i.status === 'Pending Disposal' || (i.retentionDeadline <= today && !['Claimed', 'Shipped', 'Donated', 'Disposed'].includes(i.status))),
-    ];
-
+    const receivedToday = packages.filter(p => matchesPackageMetric(p, 'received-today', today)).length;
+    const awaitingPickup = packages.filter(p => matchesPackageMetric(p, 'awaiting-pickup', today)).length;
+    const collectedToday = packages.filter(p => matchesPackageMetric(p, 'collected-today', today)).length;
+    const unclaimedItems = lostFound.filter(i => matchesFoundMetric(i, 'unclaimed', today, soonDate));
+    const approachingRetention = lostFound.filter(i => matchesFoundMetric(i, 'retention', today, soonDate));
+    const attentionPackages = packages.filter(isPackageAttention);
+    const attentionItems = lostFound.filter(i => matchesFoundMetric(i, 'attention', today, soonDate));
     return {
       receivedToday,
       awaitingPickup,
       collectedToday,
       unclaimedCount: unclaimedItems.length,
       approachingRetention,
-      attentionCount: managementAttention.length,
+      attentionCount: attentionPackages.length + attentionItems.length,
+      attentionPackages, attentionItems,
     };
   }, [packages, lostFound, today, soonDate]);
 
@@ -159,7 +140,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
         <button
           type="button"
-          onClick={() => onNavigate('packages')}
+          onClick={() => onNavigate('packages', 'awaiting-pickup')}
           className="bg-white border border-slate-200 rounded-xl p-4 text-left hover:border-slate-300 transition-colors"
         >
           <div className="text-xs font-medium text-slate-500">Awaiting Pickup</div>
@@ -170,7 +151,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
         <button
           type="button"
-          onClick={() => onNavigate('packages')}
+          onClick={() => onNavigate('packages', 'collected-today')}
           className="bg-white border border-slate-200 rounded-xl p-4 text-left hover:border-slate-300 transition-colors"
         >
           <div className="text-xs font-medium text-slate-500">Collected Today</div>
@@ -181,7 +162,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
         <button
           type="button"
-          onClick={() => onNavigate('lost_found')}
+          onClick={() => onNavigate('lost_found', 'unclaimed')}
           className="bg-white border border-slate-200 rounded-xl p-4 text-left hover:border-slate-300 transition-colors"
         >
           <div className="text-xs font-medium text-slate-500">Unclaimed Lost &amp; Found</div>
@@ -192,7 +173,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
         <button
           type="button"
-          onClick={() => onNavigate('lost_found')}
+          onClick={() => onNavigate('lost_found', 'retention')}
           className="bg-white border border-slate-200 rounded-xl p-4 text-left hover:border-slate-300 transition-colors"
         >
           <div className="text-xs font-medium text-slate-500">Approaching Retention</div>
@@ -207,7 +188,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
         <button
           type="button"
-          onClick={() => onNavigate('lost_found')}
+          onClick={() => setAttentionOpen(v => !v)}
+          aria-expanded={attentionOpen}
           className="bg-white border border-slate-200 rounded-xl p-4 text-left hover:border-slate-300 transition-colors"
         >
           <div className="text-xs font-medium text-slate-500">Needs Attention</div>
@@ -221,6 +203,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </button>
       </div>
 
+      {attentionOpen && <section aria-label="Needs Attention results" className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+        <h2 className="font-semibold">Needs Attention — {metrics.attentionCount} records</h2>
+        <div className="flex flex-wrap gap-3">
+          <button type="button" className="underline text-teal-700" onClick={() => onNavigate('packages', 'exceptions')}>Package exceptions ({metrics.attentionPackages.length})</button>
+          <button type="button" className="underline text-teal-700" onClick={() => onNavigate('lost_found', 'attention')}>Found items needing attention ({metrics.attentionItems.length})</button>
+        </div>
+        {metrics.attentionPackages.map(p => <div key={'p-'+p.id} className="text-sm">{p.packageCode} · {p.recipientName} · {p.status}</div>)}
+        {metrics.attentionItems.map(i => <div key={'i-'+i.id} className="text-sm">{i.itemCode} · {i.itemType} · {i.status} · {i.retentionDeadline}</div>)}
+        {metrics.attentionCount === 0 && <p className="text-sm text-slate-500">No records need attention.</p>}
+      </section>}
       {/* Two-Column Operational Feed: Attention/Retention + Recent Activity */}
       <div className="grid lg:grid-cols-12 gap-6 items-start">
         {/* Management Attention & Retention Deadlines */}
@@ -234,7 +226,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => onNavigate('lost_found')}
+              onClick={() => onNavigate('lost_found', 'retention')}
               className="text-xs font-medium text-teal-700 hover:text-teal-800 inline-flex items-center gap-1"
             >
               <span>View all</span>
@@ -279,7 +271,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <button
                       key={pkg.id}
                       type="button"
-                      onClick={() => onNavigate('packages')}
+                      onClick={() => onNavigate('packages', 'exceptions')}
                       className="w-full px-5 py-3.5 text-left hover:bg-slate-50 flex items-center justify-between gap-3 transition-colors"
                     >
                       <div className="min-w-0">
