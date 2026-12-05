@@ -21,9 +21,9 @@ beforeEach(async()=>{
  await adminDb.doc('hotels/'+hotel+'/packages/'+pkg).set({id:pkg,hotelId:hotel,status:'Awaiting Pickup',storageLocationId:'old',storageLocationName:'Old',legacyField:true});
  await adminDb.doc('hotels/'+other+'/packages/'+pkg).set({id:pkg,hotelId:other,status:'Awaiting Pickup'});
 });
-const dbFor=(uid,verified=true)=>{
+const dbFor=(uid,verified=true,email=uid+'@example.com')=>{
  const app=initializeApp({projectId,apiKey:'fake-emulator-key',appId:'test-app'},'client-'+clients.length);
- const db=getFirestore(app);connectFirestoreEmulator(db,host,Number(port),{mockUserToken:{sub:uid,email:uid+'@example.com',email_verified:verified,firebase:{sign_in_provider:'password',identities:{}}}});clients.push([app,db]);return db;
+ const db=getFirestore(app);connectFirestoreEmulator(db,host,Number(port),{mockUserToken:{sub:uid,email,email_verified:verified,firebase:{sign_in_provider:'password',identities:{}}}});clients.push([app,db]);return db;
 };
 const denied=p=>assert.rejects(p,e=>e?.code==='permission-denied');
 const update=(overrides={})=>({storageLocationId:loc,storageLocationName:'Storage Room',status:'Awaiting Pickup',notes:'test',updatedAt:serverTimestamp(),...overrides});
@@ -141,4 +141,21 @@ test('existing live property owner cannot recreate missing membership via bootst
  await adminDb.doc('hotels/'+id).set({id,ownerUid:uid,isDemo:false});
  await adminDb.doc('hotels/'+id+'/employees/'+uid).delete();
  const db=dbFor(uid);await denied(writeBatch(db).set(doc(db,'hotels',id,'employees',uid),{uid,hotelId:id,email:uid+'@example.com',displayName:'Former Owner',role:'hotel_admin',department:'Management',status:'active',createdAt:serverTimestamp(),updatedAt:serverTimestamp()}).commit());
+});
+
+test('platform owner email alone cannot change governance or create owner record',async()=>{
+ const uid='platformqa',db=dbFor(uid,true,'jumi@teamain.org');
+ const owner=adminDb.doc('platform_owners/'+uid);
+ await owner.delete();
+ const data={uid,email:'jumi@teamain.org',displayName:'QA Owner',role:'platform_owner',status:'active'};
+ await denied(writeBatch(db).set(doc(db,'platform_owners',uid),{...data,createdAt:serverTimestamp(),updatedAt:serverTimestamp()}).commit());
+ const settings={id:'onboarding',liveOnboardingEnabled:false,requireAdminApprovalForNewHotels:true,allowedAdminEmails:[],subscriptionBillingActive:false,defaultTrialDays:14,updatedByUid:uid,updatedAt:serverTimestamp()};
+ await denied(writeBatch(db).set(doc(db,'platform_settings','onboarding'),settings).commit());
+ await owner.set(data);
+ try{
+  await writeBatch(db).set(doc(db,'platform_settings','onboarding'),settings).commit();
+  await denied(writeBatch(db).set(doc(db,'platform_owners','otherowner'),{...data,uid:'otherowner',createdAt:serverTimestamp(),updatedAt:serverTimestamp()}).commit());
+  await owner.update({status:'deactivated'});
+  await denied(writeBatch(db).set(doc(db,'platform_settings','onboarding'),{...settings,liveOnboardingEnabled:true,updatedAt:serverTimestamp()}).commit());
+ }finally{await owner.delete();await adminDb.doc('platform_settings/onboarding').delete();}
 });
