@@ -870,6 +870,10 @@ service cloud.firestore {
 
       allow delete: if isValidId(hotelId) && isDemoOwner(hotelId);
 
+      // Future server-owned credit accounting. No client reads or mutations until reviewed API rollout.
+      match /credit_accounts/{accountId} { allow read, write: if false; }
+      match /credit_operations/{operationId} { allow read, write: if false; }
+
       match /billing/{billingId} {
         allow get: if billingId == 'access' && isActiveEmployee(hotelId);
         allow list, create, update, delete: if false;
