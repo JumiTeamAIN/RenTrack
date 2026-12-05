@@ -12,7 +12,7 @@ import { GoogleGenAI, ThinkingLevel, Type, type GenerateContentResponse } from '
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { getStorage } from 'firebase-admin/storage';
-import { getFirestore, Timestamp } from 'firebase-admin/firestore';
+import { getFirestore, Timestamp, FieldValue } from 'firebase-admin/firestore';
 import {verifyStripeSignature,sandboxEntitlement} from './server/stripeSync.ts';
 import { RELEASE_ID, readBuildId } from './src/lib/releaseInfo.ts';
 import { isActiveMediaMember, isMediaImage, savePrivateMedia, loadPrivateMedia, hashMediaToken, mediaTokenMatches, MediaAccessDenied, type MediaBackend, type StoredMediaMeta } from './server/privateMedia.ts';
@@ -537,6 +537,49 @@ async function createApp() {
       }));
       res.json({properties,nextCursor:page.size>25?properties[properties.length-1].id:null});
     }catch{res.status(503).json({error:'Unable to read platform directory. Verify service-account permissions and owner configuration.'});}
+  });
+
+  // Recovery is disabled until strong authentication and support procedures are configured.
+  app.post('/api/platform/recover-property',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
+    res.setHeader('Cache-Control','no-store');
+    const ownerUid=(process.env.RENTRACK_PLATFORM_OWNER_UID||'').trim();
+    if(process.env.RENTRACK_PLATFORM_RECOVERY_ENABLED!=='true'||!ownerUid||!adminApp||firestoreDatabaseId==='(default)'){res.status(503).json({error:'Property recovery is not enabled.'});return;}
+    const actor=req.authUser;
+    if(!actor||actor.uid!==ownerUid||actor.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
+    if(!checkRateLimit('platform-recovery:'+actor.uid,5,60000)){res.sendStatus(429);return;}
+    const {hotelId,targetEmail,expectedOwnerEmail,action,previousAccess,reason,authorizationReference,confirmation}=req.body||{};
+    if(typeof hotelId!=='string'||!VALID_ID_REGEX.test(hotelId)||confirmation!==hotelId||typeof targetEmail!=='string'||targetEmail.length>254||!/^\S+@\S+\.\S+$/.test(targetEmail)||typeof expectedOwnerEmail!=='string'||expectedOwnerEmail.length>254||!['transfer','restore'].includes(action)||!['deactivate','manager','associate','keep'].includes(previousAccess)||typeof reason!=='string'||reason.trim().length<10||reason.length>500||typeof authorizationReference!=='string'||authorizationReference.trim().length<5||authorizationReference.length>200){res.status(400).json({error:'Complete all recovery fields and confirm the property ID.'});return;}
+    try{
+      const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
+      if(verified.uid!==ownerUid||!verified.email_verified||verified.email?.toLowerCase()!=='jumi@teamain.org'||!verified.firebase?.sign_in_second_factor||Date.now()/1000-verified.auth_time>300){res.status(403).json({error:'Sign in again using multifactor authentication before recovery.'});return;}
+      const target=await getAuth(adminApp).getUserByEmail(targetEmail.trim().toLowerCase());
+      if(target.disabled||!target.emailVerified||!target.email||!VALID_ID_REGEX.test(target.uid)){res.status(400).json({error:'Replacement administrator must have an enabled, verified RenTrack account.'});return;}
+      const db=getFirestore(adminApp,firestoreDatabaseId),hotelRef=db.collection('hotels').doc(hotelId),auditRef=db.collection('platform_audit_logs').doc();
+      await db.runTransaction(async tx=>{
+        const hotel=await tx.get(hotelRef),h=hotel.data();
+        if(!h||h.isDemo!==false||typeof h.ownerUid!=='string'||!VALID_ID_REGEX.test(h.ownerUid))throw new Error('Property unavailable');
+        const oldRef=hotelRef.collection('employees').doc(h.ownerUid),targetRef=hotelRef.collection('employees').doc(target.uid);
+        const oldMembership=db.collection('users').doc(h.ownerUid).collection('memberships').doc(hotelId);
+        const targetMembership=db.collection('users').doc(target.uid).collection('memberships').doc(hotelId);
+        const [oldSnap,targetSnap,oldMember,newMember,profile]=await Promise.all([tx.get(oldRef),tx.get(targetRef),tx.get(oldMembership),tx.get(targetMembership),tx.get(db.collection('users').doc(target.uid))]);
+        const old=oldSnap.data(),existing=targetSnap.data();
+        if(typeof old?.email!=='string'||old.email.toLowerCase()!==expectedOwnerEmail.trim().toLowerCase())throw new Error('Owner changed; refresh directory');
+        if(!profile.exists||profile.data()?.email?.toLowerCase()!==target.email!.toLowerCase())throw new Error('Target must complete RenTrack registration');
+        if(action==='restore'&&target.uid!==h.ownerUid)throw new Error('Restore requires current owner');
+        if(action==='transfer'&&target.uid===h.ownerUid)throw new Error('Use restore for current owner');
+        const now=FieldValue.serverTimestamp(),department=existing?.department||'Management',name=(target.displayName||existing?.displayName||target.email!).slice(0,120);
+        tx.set(targetRef,{uid:target.uid,hotelId,email:target.email!.toLowerCase(),displayName:name,role:'hotel_admin',department,status:'active',createdAt:existing?.createdAt||now,updatedAt:now});
+        tx.set(targetMembership,{hotelId,hotelName:h.name,role:'hotel_admin',department,status:'active',isDemo:false,joinedAt:newMember.data()?.joinedAt||now});
+        if(action==='transfer'){
+          const role=previousAccess==='keep'||previousAccess==='deactivate'?'hotel_admin':previousAccess,status=previousAccess==='deactivate'?'deactivated':'active';
+          tx.update(oldRef,{role,status,deactivatedAt:status==='deactivated'?now:FieldValue.delete(),updatedAt:now});
+          if(oldMember.exists)tx.update(oldMembership,{role,status});
+          tx.update(hotelRef,{ownerUid:target.uid,updatedAt:now});
+        }
+        tx.create(auditRef,{id:auditRef.id,hotelId,action,actorUid:actor.uid,previousOwnerUid:h.ownerUid,targetUid:target.uid,previousAccess,reason:reason.trim(),authorizationReference:authorizationReference.trim(),createdAt:now});
+      });
+      res.json({completed:true});
+    }catch{res.status(409).json({error:'Recovery not completed. Verify property ownership, target registration, recent MFA and service permissions, then refresh.'});}
   });
 
   // Explicit owner-only binding of an existing test subscription to a fictional demo property.
