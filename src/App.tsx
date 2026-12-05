@@ -723,6 +723,7 @@ function MainApp() {
           effectiveRole={effectiveRole}
           items={lostFound}
           claims={claims}
+          auditLogs={auditLogs}
           storageLocations={storageLocations}
           openLogSignal={openLfLogSignal}
           simulateOutage={simulateOutage}
