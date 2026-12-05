@@ -19,7 +19,6 @@ import {
   MapPin,
   Plus,
   QrCode,
-  RefreshCw,
   RotateCcw,
   Shield,
   Users,
@@ -37,11 +36,6 @@ import {
   reauthenticateWithGoogleForCurrentUser,
   requestPasswordReset,
 } from '../lib/firebase';
-import {
-  hasCachedGmailAuthorization,
-  isGmailOAuthConfigured,
-  requestGmailSendAuthorization,
-} from '../lib/gmailAuth';
 import {
   buildGmailComposeFallbackUrl,
   buildInvitationLink,
@@ -111,7 +105,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   invites,
   storageLocations,
   publicAppUrl,
-  gmailOAuthConfigured,
   simulateOutage,
   onToggleOutage,
   onDemoProvisioningChange,
@@ -123,8 +116,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const passwordLinked = hasPasswordProvider(currentUser);
   const googleLinked = hasGoogleProvider(currentUser);
   const publicLinkAvailable = Boolean(getPublishedAppBaseUrl(publicAppUrl));
-  const gmailSendSupported = Boolean(publicAppUrl) && isGmailOAuthConfigured() && gmailOAuthConfigured !== false;
-  const gmailAuthorizedInSession = hasCachedGmailAuthorization(employee.email);
 
   const [tab, setTab] = useState<'property' | 'locations' | 'team' | 'ai' | 'account' | 'platform'>(
     'property'
@@ -441,64 +432,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     };
   };
 
-  const handleConfirmSendViaGmail = async () => {
-    if (!confirmInvite || confirmBusy) return;
-    // Call OAuth popup synchronously at start of click handler to prevent popup blockers
-    const authPromise = requestGmailSendAuthorization(employee.email);
-    setConfirmBusy(true);
-    setConfirmError(null);
-
-    try {
-      const authRes = await authPromise;
-
-      if (authRes.status === 'mismatch') {
-        setConfirmError(authRes.message);
-        return;
-      }
-
-      if (authRes.status === 'declined' || authRes.status === 'unavailable') {
-        const saved = await persistInviteAction(confirmInvite, { skipEmailDelivery: true });
-        setConfirmInvite(null);
-        setLastFallbackInviteId(saved.inviteId);
-        showWarning(
-          `${authRes.message} Invitation saved for ${saved.email} without sending an email—use "Open in Gmail" or "Copy Invitation Link" below.`
-        );
-        return;
-      }
-
-      const result = await persistInviteAction(confirmInvite, {
-        gmailAccessToken: authRes.accessToken,
-      });
-      setConfirmInvite(null);
-
-      if (result.delivery.delivered) {
-        setLastFallbackInviteId(null);
-        const sender = result.delivery.senderEmail || authRes.senderEmail;
-        showNotice(
-          confirmInvite.mode === 'resend'
-            ? `Invitation email resent to ${result.email} from ${sender}.`
-            : result.reusedExisting
-              ? `Updated pending invitation and sent email to ${result.email} from ${sender}.`
-              : `Invitation created and email sent to ${result.email} from ${sender}.`
-        );
-      } else {
-        setLastFallbackInviteId(result.inviteId);
-        showWarning(
-          `Invitation saved for ${result.email}, but Gmail delivery failed (${
-            result.delivery.error || 'Gmail API error'
-          }). Use "Open in Gmail" or "Copy Invitation Link" below.`
-        );
-      }
-    } catch (err) {
-      setConfirmError(
-        getFriendlyErrorMessage(err, 'Unable to process employee invitation right now.')
-      );
-    } finally {
-      setConfirmBusy(false);
-    }
-  };
-
-  const handleSaveManualFallback = async () => {
+  const handleSaveManualInvite = async () => {
     if (!confirmInvite || confirmBusy) return;
     setConfirmBusy(true);
     setConfirmError(null);
@@ -506,9 +440,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const saved = await persistInviteAction(confirmInvite, { skipEmailDelivery: true });
       setConfirmInvite(null);
       setLastFallbackInviteId(saved.inviteId);
-      showWarning(
-        `Invitation saved for ${saved.email}. No email was sent automatically. ${publicLinkAvailable ? 'Use "Open in Gmail" or "Copy Invitation Link" below.' : 'Publish RenTrack before sharing the invitation.'}`
-      );
+      setInviteFilter('pending');
+      const message = `Invitation ${confirmInvite.mode === 'resend' ? 'renewed' : 'saved'} for ${saved.email}. `;
+      if (publicLinkAvailable) showNotice(message + 'Share it using Open in Gmail (then click Send) or Copy Invitation Link below. RenTrack does not send email automatically.');
+      else showWarning(message + 'Publish RenTrack before sharing the invitation.');
     } catch (err) {
       setConfirmError(getFriendlyErrorMessage(err, 'Unable to save invitation right now.'));
     } finally {
@@ -1035,17 +970,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div>
                 <h2 className="text-sm font-semibold text-slate-900">Invite Employee Account</h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Send invitations directly from your Google account ({employee.email}) with on-demand Gmail permission, or use Open in Gmail / Copy Link fallbacks (7-day expiry). Invited employees can sign in with Email &amp; Password (any Microsoft 365 or corporate domain) or Google.
+                  Create a property invitation (7-day expiry), then open a prefilled Gmail draft or copy its link into any email application, including Outlook. Invited employees can sign in with Email &amp; Password or Google. RenTrack does not send invitations automatically.
                 </p>
               </div>
-              {gmailSendSupported && gmailAuthorizedInSession && (
-                <span className="text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-md shrink-0">
-                  Gmail ready for {employee.email}
-                </span>
-              )}
             </div>
             {!publicLinkAvailable && <p className="text-xs text-amber-800">You can save invitations now. Publish RenTrack and open the public app before sharing them.</p>}
-            {publicLinkAvailable && !publicAppUrl && <p className="text-xs text-amber-800">Use Copy Invitation Link or Open in Gmail from this published page. Automatic sending needs a public URL supplied by the hosting platform.</p>}
             <div className="grid sm:grid-cols-5 gap-3">
               <input
                 type="email"
@@ -1091,7 +1020,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-teal-600 text-white text-xs font-semibold hover:bg-teal-700 disabled:opacity-50 min-h-[40px]"
               >
                 <Mail className="w-3.5 h-3.5" />
-                <span>{busy ? 'Sending Invite...' : 'Send Property Invite'}</span>
+                <span>{busy || confirmBusy ? 'Saving Invitation...' : 'Create Property Invitation'}</span>
               </button>
             </div>
           </form>
@@ -1197,6 +1126,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   const isInviteBusy = inviteBusyId === inv.id;
                   const canManagePending =
                     effectiveStatus === 'pending' || effectiveStatus === 'expired';
+                  const canShare = effectiveStatus === 'pending';
                   const isHighlightedFallback = lastFallbackInviteId === inv.id;
 
                   const gmailComposeHref = buildGmailComposeFallbackUrl({
@@ -1227,7 +1157,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         : 'Email Sent'
                       : deliveryStatus === 'failed'
                         ? 'Email Delivery Failed'
-                        : 'Email Not Sent';
+                        : 'Manual sharing — delivery not tracked';
 
                   const deliveryClass =
                     deliveryStatus === 'sent'
@@ -1284,16 +1214,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                         {canManagePending && (
                           <div className="flex flex-wrap items-center gap-2 shrink-0">
-                            <button
+                            {effectiveStatus === 'expired' && <button
                               type="button"
                               disabled={isInviteBusy || confirmBusy}
                               onClick={() => handleResendInvite(inv)}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0A192F] text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 min-h-[34px]"
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold min-h-[34px]"
                             >
-                              <RefreshCw className={`w-3.5 h-3.5 ${isInviteBusy ? 'animate-spin' : ''}`} />
-                              <span>{deliveryStatus === 'sent' ? 'Resend Invitation' : 'Send via Gmail'}</span>
-                            </button>
-                            {gmailComposeHref && <a
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              Renew Invitation
+                            </button>}
+                            {canShare && gmailComposeHref && <a
                               href={gmailComposeHref}
                               target="_blank"
                               rel="noopener noreferrer"
@@ -1304,7 +1234,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             </a>}
                             <button
                               type="button"
-                              disabled={!publicLinkAvailable}
+                              disabled={!publicLinkAvailable || !canShare}
                               onClick={() => void handleCopyInviteLink(inv)}
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 min-h-[34px]"
                             >
@@ -1352,11 +1282,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div>
                     <h3 id="confirm-invite-title" className="text-base font-bold text-slate-900">
                       {confirmInvite.mode === 'resend'
-                        ? 'Confirm Resend Invitation Email'
-                        : 'Confirm & Send Employee Invitation'}
+                        ? 'Renew Employee Invitation'
+                        : 'Confirm Employee Invitation'}
                     </h3>
                     <p className="text-xs text-slate-600 mt-1">
-                      Review the invitation details before sending through your Google account.
+                      Review the invitation details before saving. You will share the link manually.
                     </p>
                   </div>
                   <button
@@ -1372,7 +1302,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2 text-xs">
                   <div className="flex justify-between gap-3">
-                    <span className="text-slate-500">From (Your Account)</span>
+                    <span className="text-slate-500">Invited by</span>
                     <span className="font-mono font-semibold text-slate-900 text-right">
                       {employee.email}
                     </span>
@@ -1411,9 +1341,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
 
                 <div className="text-[11px] text-slate-600 bg-teal-50/70 border border-teal-200 rounded-lg px-3 py-2">
-                  {gmailAuthorizedInSession
-                    ? `Your session is already authorized to send via Gmail as ${employee.email}.`
-                    : `Clicking "Authorize Gmail & Send Email" requests only the minimal gmail.send permission for ${employee.email} so you can send invitations from your own Google account.`}
+                  No Gmail authorization is required. After saving, use Open in Gmail to prepare a draft and click Send yourself, or copy the invitation link into your preferred email application.
                 </div>
 
                 {confirmError && (
@@ -1434,28 +1362,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <button
                     type="button"
                     disabled={confirmBusy}
-                    onClick={() => void handleSaveManualFallback()}
+                    onClick={() => void handleSaveManualInvite()}
                     className="px-3.5 py-2 rounded-lg border border-slate-300 bg-slate-100 text-xs font-semibold text-slate-800 hover:bg-slate-200 min-h-[38px]"
                   >
-                    Save Only (Use Open in Gmail / Link)
+                    {confirmBusy ? 'Saving...' : confirmInvite.mode === 'resend' ? 'Renew Invitation' : 'Create Invitation'}
                   </button>
-                  {gmailSendSupported && (
-                    <button
-                      type="button"
-                      disabled={confirmBusy}
-                      onClick={() => void handleConfirmSendViaGmail()}
-                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-teal-600 text-white text-xs font-semibold hover:bg-teal-700 disabled:opacity-50 min-h-[38px]"
-                    >
-                      <Mail className="w-3.5 h-3.5" />
-                      <span>
-                        {confirmBusy
-                          ? 'Sending...'
-                          : gmailAuthorizedInSession
-                            ? 'Confirm & Send via Gmail'
-                            : 'Authorize Gmail & Send Email'}
-                      </span>
-                    </button>
-                  )}
+
                 </div>
               </div>
             </div>
