@@ -151,6 +151,7 @@ function MainApp() {
 
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [searchPrefill, setSearchPrefill] = useState('');
+  const [packageReceivedToday, setPackageReceivedToday] = useState(false);
   const [openPkgScannerSignal, setOpenPkgScannerSignal] = useState(0);
   const [openLfLogSignal, setOpenLfLogSignal] = useState(0);
   const [demoRoleOverride, setDemoRoleOverride] = useState<UserRole | null>(null);
@@ -655,7 +656,8 @@ function MainApp() {
     hotel.isDemo && demoRoleOverride ? demoRoleOverride : employee.role;
 
   const handleNavigate = (tab: NavTab, prefill?: string) => {
-    if (prefill !== undefined) {
+    setPackageReceivedToday(tab === 'packages' && prefill === 'received-today');
+    if (tab === 'search' && prefill !== undefined) {
       setSearchPrefill(prefill);
     }
     setActiveTab(tab);
@@ -688,6 +690,7 @@ function MainApp() {
           claims={claims}
           auditLogs={auditLogs}
           onStartScanPackage={() => {
+            setPackageReceivedToday(false);
             setActiveTab('packages');
             setOpenPkgScannerSignal((n) => n + 1);
           }}
@@ -708,6 +711,7 @@ function MainApp() {
           storageLocations={storageLocations}
           employees={employees}
           openScannerSignal={openPkgScannerSignal}
+          receivedToday={packageReceivedToday}
           simulateOutage={simulateOutage}
         />
       )}
