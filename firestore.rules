@@ -103,16 +103,13 @@ service cloud.firestore {
         );
     }
 
+    // Pre-billing launch: fail closed and require explicit approval for every new live property.
     function isLiveOnboardingAuthorized() {
+      let settings = /databases/$(database)/documents/platform_settings/onboarding;
       return isPlatformOwner()
-        || !exists(/databases/$(database)/documents/platform_settings/onboarding)
-        || (
-          get(/databases/$(database)/documents/platform_settings/onboarding).data.liveOnboardingEnabled == true
-          && (
-            get(/databases/$(database)/documents/platform_settings/onboarding).data.requireAdminApprovalForNewHotels == false
-            || request.auth.token.email.lower() in get(/databases/$(database)/documents/platform_settings/onboarding).data.allowedAdminEmails
-          )
-        );
+        || (exists(settings)
+          && get(settings).data.liveOnboardingEnabled == true
+          && request.auth.token.email.lower() in get(settings).data.allowedAdminEmails);
     }
 
     // -------------------------------------------------------------------------
@@ -819,6 +816,7 @@ service cloud.firestore {
         && isValidId(hotelId)
         && isValidHotel(incoming(), hotelId)
         && incoming().ownerUid == request.auth.uid
+        && incoming().subscriptionTier == 'trial'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
@@ -833,6 +831,7 @@ service cloud.firestore {
         && incoming().id == existing().id
         && incoming().ownerUid == existing().ownerUid
         && incoming().isDemo == existing().isDemo
+        && incoming().subscriptionTier == existing().subscriptionTier
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
