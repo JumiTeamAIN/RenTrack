@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>RenTrack browser recovery</title></head>
+<body style="font:16px system-ui;max-width:42rem;margin:3rem auto;padding:1rem;color:#0a192f">
+<h1>RenTrack browser recovery</h1>
+<p>This page helps remove an outdated RenTrack service worker. Save all unsaved work and close other RenTrack tabs or installed app windows first.</p>
+<p>This only unregisters the RenTrack worker for this website. It does not clear authentication, databases, local storage or other applications' caches. You may need to close this tab before reopening RenTrack.</p>
+<button id="recover" type="button">Unregister outdated RenTrack worker</button>
+<p id="result" role="status"></p>
+<p><a href="/">Open RenTrack</a></p>
+<script src="/recover-worker.js" defer></script>
+</body></html>
