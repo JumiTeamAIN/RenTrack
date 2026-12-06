@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import {classifyPackEvent,fulfillSandboxPack} from './server/sandboxFulfillment.ts';
 import {sandboxConfig} from './server/stripeSandbox.ts';
 import {createSandboxOrder} from './server/sandboxOrders.ts';
 import {parseCatalog,validAllowance} from './server/creditPlans.ts';
@@ -476,6 +477,27 @@ async function createApp() {
       });
       res.sendStatus(200);
     }catch{res.sendStatus(503);}
+  });
+  // Dedicated sandbox webhook, raw body required before JSON middleware.
+  app.post('/api/billing/rentrack-sandbox-webhook',express.raw({type:'application/json',limit:'256kb'}),async(req,res)=>{
+    const config=sandboxConfig(process.env),secret=process.env.RENTRACK_SANDBOX_WEBHOOK_SECRET||'';
+    if(process.env.RENTRACK_SANDBOX_FULFILLMENT_ENABLED!=='true'||!config||!adminApp||firestoreDatabaseId==='(default)'||! /^whsec_[A-Za-z0-9]+$/.test(secret)){res.sendStatus(503);return;}
+    if(!Buffer.isBuffer(req.body)||!verifyStripeSignature(req.body,req.get('stripe-signature')||'',secret)){res.sendStatus(400);return;}
+    let event;
+    try{event=JSON.parse(req.body.toString('utf8'));}catch{res.sendStatus(400);return;}
+    if(event?.account!==undefined&&event.account!==config.account){res.sendStatus(400);return;}
+    const action=classifyPackEvent(event);
+    if(action.kind==='invalid'){res.sendStatus(400);return;}
+    if(action.kind==='ignore'){res.sendStatus(200);return;}
+    try{
+      const outcome=await fulfillSandboxPack(getFirestore(adminApp,firestoreDatabaseId),config,action.orderId,action.sessionId);
+      console.info(JSON.stringify({event:'RENTRACK_SANDBOX_FULFILLMENT',outcome}));
+      res.sendStatus(200);
+    }catch{
+      // Retry transient provider, order-binding and transaction failures; never log raw payment data.
+      console.warn(JSON.stringify({event:'RENTRACK_SANDBOX_FULFILLMENT',outcome:'unavailable'}));
+      res.sendStatus(503);
+    }
   });
   app.use(express.json({ limit: '8mb' }));
 
