@@ -550,46 +550,6 @@ async function createApp() {
     console.warn(JSON.stringify({event:'RENTRACK_PLATFORM_DIAGNOSTIC',operation,stage,code:allowed.includes(code)?code:'unknown',ownerUidConfigured:Boolean(process.env.RENTRACK_PLATFORM_OWNER_UID?.trim()),adminInitialized:Boolean(adminApp),namedDatabase:firestoreDatabaseId!=='(default)'}));
   }
 
-  // Read-only catalog preview; changes are staged through separately enabled owner endpoints.
-  app.get('/api/platform/credit-catalog',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
-    res.setHeader('Cache-Control','no-store');
-    const uid=(process.env.RENTRACK_PLATFORM_OWNER_UID||'').trim(),actor=req.authUser;
-    if(!uid||!adminApp||firestoreDatabaseId==='(default)'){res.sendStatus(503);return;}
-    if(actor?.uid!==uid||actor.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
-    if(!checkRateLimit('credit-catalog-read:'+uid,20,60000)){res.sendStatus(429);return;}
-    try{
-      const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
-      if(verified.uid!==uid||!verified.email_verified||verified.email?.toLowerCase()!=='jumi@teamain.org'||!(await hasTrustedPlatformOwner(uid))){res.sendStatus(403);return;}
-      const snap=await getFirestore(adminApp,firestoreDatabaseId).collection('billing_config').doc('credit_catalog').get();
-      res.json({catalog:parseCatalog(snap.data()),mutationEnabled:process.env.RENTRACK_CREDIT_CATALOG_MUTATIONS_ENABLED==='true'});
-    }catch{res.status(503).json({error:'Credit catalog unavailable.'});}
-  });
-  // Catalog changes affect only uninitialized ledgers or future UTC months.
-  app.post('/api/platform/credit-catalog',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
-    res.setHeader('Cache-Control','no-store');
-    const uid=(process.env.RENTRACK_PLATFORM_OWNER_UID||'').trim(),actor=req.authUser;
-    if(process.env.RENTRACK_CREDIT_CATALOG_MUTATIONS_ENABLED!=='true'||!uid||!adminApp||firestoreDatabaseId==='(default)'){res.sendStatus(503);return;}
-    if(actor?.uid!==uid||actor.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
-    if(!checkRateLimit('credit-catalog-write:'+uid,5,60000)){res.sendStatus(429);return;}
-    const {essential,professional,expectedVersion,reason,confirmation}=req.body||{};
-    if(!validAllowance(essential)||!validAllowance(professional)||professional<essential||!Number.isSafeInteger(expectedVersion)||expectedVersion<0||expectedVersion>=Number.MAX_SAFE_INTEGER||typeof reason!=='string'||reason.trim().length<10||reason.length>500||confirmation!=='UPDATE CREDIT CATALOG'){res.sendStatus(400);return;}
-    try{
-      const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
-      if(verified.uid!==uid||!verified.email_verified||verified.email?.toLowerCase()!=='jumi@teamain.org'||!verified.firebase?.sign_in_second_factor||Date.now()/1000-verified.auth_time>300||!(await hasTrustedPlatformOwner(uid))){res.sendStatus(403);return;}
-      const db=getFirestore(adminApp,firestoreDatabaseId),ref=db.collection('billing_config').doc('credit_catalog'),owner=db.collection('platform_owners').doc(uid),audit=db.collection('platform_audit_logs').doc();
-      const catalog=await db.runTransaction(async tx=>{
-        const [old,ownerSnap]=await Promise.all([tx.get(ref),tx.get(owner)]);
-        const o=ownerSnap.data();if(o?.uid!==uid||o?.email!=='jumi@teamain.org'||o?.status!=='active'||o?.role!=='platform_owner')throw Error('Owner unavailable');
-        const previous=parseCatalog(old.data());if(previous.version!==expectedVersion)throw Error('Catalog changed');
-        const next=parseCatalog({version:expectedVersion+1,essential,professional});
-        tx.set(ref,{...next,updatedAt:FieldValue.serverTimestamp(),updatedByUid:uid});
-        tx.create(audit,{id:audit.id,hotelId:'platform',action:'credit_catalog_updated',actorUid:uid,reason:reason.trim(),authorizationReference:'Catalog version '+next.version,previous,next,createdAt:FieldValue.serverTimestamp()});
-        return next;
-      });
-      res.json({catalog});
-    }catch{res.status(409).json({error:'Catalog not changed. Refresh and verify authorization.'});}
-  });
-
   // Platform support directory: never return operational guest records or credentials.
   app.get('/api/platform/properties',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
     res.setHeader('Cache-Control','no-store');
@@ -738,6 +698,46 @@ async function createApp() {
       });
       res.json({completed:true});
     }catch(error){platformDiagnostic('pilot',stage,error);res.status(409).json({error:'Pilot change not completed. Verify property and existing entitlement.'});}
+  });
+
+  // Read-only catalog preview; changes are staged through separately enabled owner endpoints.
+  app.get('/api/platform/credit-catalog',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
+    res.setHeader('Cache-Control','no-store');
+    const uid=(process.env.RENTRACK_PLATFORM_OWNER_UID||'').trim(),actor=req.authUser;
+    if(!uid||!adminApp||firestoreDatabaseId==='(default)'){res.sendStatus(503);return;}
+    if(actor?.uid!==uid||actor.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
+    if(!checkRateLimit('credit-catalog-read:'+uid,20,60000)){res.sendStatus(429);return;}
+    try{
+      const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
+      if(verified.uid!==uid||!verified.email_verified||verified.email?.toLowerCase()!=='jumi@teamain.org'||!(await hasTrustedPlatformOwner(uid))){res.sendStatus(403);return;}
+      const snap=await getFirestore(adminApp,firestoreDatabaseId).collection('billing_config').doc('credit_catalog').get();
+      res.json({catalog:parseCatalog(snap.data()),mutationEnabled:process.env.RENTRACK_CREDIT_CATALOG_MUTATIONS_ENABLED==='true'});
+    }catch{res.status(503).json({error:'Credit catalog unavailable.'});}
+  });
+  // Catalog changes affect only uninitialized ledgers or future UTC months.
+  app.post('/api/platform/credit-catalog',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
+    res.setHeader('Cache-Control','no-store');
+    const uid=(process.env.RENTRACK_PLATFORM_OWNER_UID||'').trim(),actor=req.authUser;
+    if(process.env.RENTRACK_CREDIT_CATALOG_MUTATIONS_ENABLED!=='true'||!uid||!adminApp||firestoreDatabaseId==='(default)'){res.sendStatus(503);return;}
+    if(actor?.uid!==uid||actor.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
+    if(!checkRateLimit('credit-catalog-write:'+uid,5,60000)){res.sendStatus(429);return;}
+    const {essential,professional,expectedVersion,reason,confirmation}=req.body||{};
+    if(!validAllowance(essential)||!validAllowance(professional)||professional<essential||!Number.isSafeInteger(expectedVersion)||expectedVersion<0||expectedVersion>=Number.MAX_SAFE_INTEGER||typeof reason!=='string'||reason.trim().length<10||reason.length>500||confirmation!=='UPDATE CREDIT CATALOG'){res.sendStatus(400);return;}
+    try{
+      const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
+      if(verified.uid!==uid||!verified.email_verified||verified.email?.toLowerCase()!=='jumi@teamain.org'||!verified.firebase?.sign_in_second_factor||Date.now()/1000-verified.auth_time>300||!(await hasTrustedPlatformOwner(uid))){res.sendStatus(403);return;}
+      const db=getFirestore(adminApp,firestoreDatabaseId),ref=db.collection('billing_config').doc('credit_catalog'),owner=db.collection('platform_owners').doc(uid),audit=db.collection('platform_audit_logs').doc();
+      const catalog=await db.runTransaction(async tx=>{
+        const [old,ownerSnap]=await Promise.all([tx.get(ref),tx.get(owner)]);
+        const o=ownerSnap.data();if(o?.uid!==uid||o?.email!=='jumi@teamain.org'||o?.status!=='active'||o?.role!=='platform_owner')throw Error('Owner unavailable');
+        const previous=parseCatalog(old.data());if(previous.version!==expectedVersion)throw Error('Catalog changed');
+        const next=parseCatalog({version:expectedVersion+1,essential,professional});
+        tx.set(ref,{...next,updatedAt:FieldValue.serverTimestamp(),updatedByUid:uid});
+        tx.create(audit,{id:audit.id,hotelId:'platform',action:'credit_catalog_updated',actorUid:uid,reason:reason.trim(),authorizationReference:'Catalog version '+next.version,previous,next,createdAt:FieldValue.serverTimestamp()});
+        return next;
+      });
+      res.json({catalog});
+    }catch{res.status(409).json({error:'Catalog not changed. Refresh and verify authorization.'});}
   });
 
   // Explicit owner-only binding of an existing test subscription to a fictional demo property.
