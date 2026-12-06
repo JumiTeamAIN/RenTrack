@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import {classifySubscriptionEvent,syncSandboxSubscription} from './server/sandboxSubscriptions.ts';
 import {classifyPackEvent,fulfillSandboxPack} from './server/sandboxFulfillment.ts';
 import {sandboxConfig} from './server/stripeSandbox.ts';
 import {createSandboxOrder} from './server/sandboxOrders.ts';
@@ -488,7 +489,18 @@ async function createApp() {
     if(event?.account!==undefined&&event.account!==config.account){res.sendStatus(400);return;}
     const action=classifyPackEvent(event);
     if(action.kind==='invalid'){res.sendStatus(400);return;}
-    if(action.kind==='ignore'){res.sendStatus(200);return;}
+    if(action.kind==='ignore'){
+      const subscription=classifySubscriptionEvent(event);
+      if(subscription.kind==='invalid'){res.sendStatus(400);return;}
+      if(subscription.kind==='ignore'){res.sendStatus(200);return;}
+      if(process.env.RENTRACK_SANDBOX_SUBSCRIPTIONS_ENABLED!=='true'){res.sendStatus(503);return;}
+      if(subscription.kind==='subscription'){
+        try{await syncSandboxSubscription(getFirestore(adminApp,firestoreDatabaseId),config,subscription);res.sendStatus(200);}
+        catch{res.sendStatus(503);}
+        return;
+      }
+      res.sendStatus(400);return;
+    }
     try{
       const outcome=await fulfillSandboxPack(getFirestore(adminApp,firestoreDatabaseId),config,action.orderId,action.sessionId);
       console.info(JSON.stringify({event:'RENTRACK_SANDBOX_FULFILLMENT',outcome}));
