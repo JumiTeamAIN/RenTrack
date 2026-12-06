@@ -9,12 +9,17 @@ export async function createSandboxOrder(db:Firestore,c:SandboxConfig,uid:string
  const mapping=db.collection('rentrack_sandbox_customers').doc(hotelId);
  const orderId=createHash('sha256').update(JSON.stringify([c.account,hotelId,attempt])).digest('hex');
  const ref=db.collection('rentrack_sandbox_orders').doc(orderId);
+ const lock=db.collection('rentrack_sandbox_subscription_locks').doc(hotelId);
  const order=await db.runTransaction(async tx=>{
-  const [h,e,m,o,a]=await Promise.all([tx.get(hotel),tx.get(employee),tx.get(mapping),tx.get(ref),tx.get(owner)]);
+  const [h,e,m,o,a,l]=await Promise.all([tx.get(hotel),tx.get(employee),tx.get(mapping),tx.get(ref),tx.get(owner),tx.get(lock)]);
   const member=e.data(),customer=m.data(),actor=a.data();
   if(h.data()?.isDemo!==true||h.data()?.ownerUid!==uid||member?.status!=='active'||member?.role!=='hotel_admin'||actor?.uid!==uid||actor?.email!=='jumi@teamain.org'||actor?.role!=='platform_owner'||actor?.status!=='active')throw Error('Sandbox access denied');
   if(customer?.hotelId!==hotelId||customer?.uid!==uid||customer?.account!==c.account||customer?.testMode!==true||typeof customer?.customerId!=='string'||!/^cus_[A-Za-z0-9]+$/.test(customer.customerId))throw Error('Sandbox customer mapping unavailable');
   const next={hotelId,uid,account:c.account,customerId:customer.customerId,offer,priceId:c.prices[offer],amount:c.amounts[offer],testMode:true,createdAtMs:Date.now()};
+  if(offer==='professional'){
+   if(l.exists&&(l.data()?.orderId!==orderId||l.data()?.account!==c.account))throw Error('Subscription attempt already reserved; reconciliation required');
+   if(!l.exists)tx.create(lock,{orderId,account:c.account,hotelId,testMode:true});
+  }
   if(o.exists){
    const previous=o.data()!;
    for(const k of ['hotelId','uid','account','customerId','offer','priceId','amount','testMode'] as const)if(previous[k]!==next[k])throw Error('Conflicting order');
