@@ -1,5 +1,6 @@
 import {useCallback,useEffect,useState} from 'react';
 import type {User} from 'firebase/auth';
+import {CreditCatalogPanel} from './CreditCatalogPanel';
 type Property={id:string;name:string;isDemo:boolean;ownerName:string|null;ownerEmail:string|null;ownerStatus:string;billingStatus:string;validUntil:string|null;aiUsageCount:number|null;aiMonthlyLimit:number|null};
 export function PlatformOwnerConsole({user,onBack,onSignOut}:{user:User;onBack:()=>void;onSignOut:()=>void}){
  const [rows,setRows]=useState<Property[]>([]),[cursor,setCursor]=useState<string|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[search,setSearch]=useState(''),[includeDemo,setIncludeDemo]=useState(false);
@@ -57,6 +58,7 @@ export function PlatformOwnerConsole({user,onBack,onSignOut}:{user:User;onBack:(
    {!busy&&!error&&!visible.length&&<p className="text-sm text-slate-500">No matching properties in loaded pages.</p>}
    {cursor&&<button disabled={busy} onClick={()=>void load(cursor)} className="bg-teal-700 text-white rounded-lg px-4 py-2">Load more properties</button>}
    </div><p className="text-xs text-slate-500">Stripe billing overrides and guest record support access are not enabled.</p>
+   <CreditCatalogPanel user={user}/>
    {recoveryMessage&&<p role="status" className="border rounded-lg p-3">{recoveryMessage}</p>}
    {recovery&&<section role="dialog" aria-label="Property access recovery" className="bg-white border border-amber-300 rounded-xl p-5 space-y-4 max-w-2xl">
     <h2 className="font-bold text-lg">Recover {recovery.name}</h2>
