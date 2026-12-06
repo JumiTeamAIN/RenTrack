@@ -1,6 +1,7 @@
 // Opt-in metering. Never retry a provider call because accounting failed.
 export class CreditGateError extends Error {
- constructor(public readonly code:'AI_CREDITS_EXHAUSTED'|'AI_CREDIT_UNAVAILABLE'|'AI_REQUEST_DUPLICATE'){super(code);}
+ readonly code:'AI_CREDITS_EXHAUSTED'|'AI_CREDIT_UNAVAILABLE'|'AI_REQUEST_DUPLICATE';
+ constructor(code:CreditGateError['code']){super(code);this.code=code;}
 }
 export interface Meter {
  reserve():Promise<unknown>;
