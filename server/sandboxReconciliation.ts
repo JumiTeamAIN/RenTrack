@@ -29,10 +29,10 @@ export function reverseSandboxGrant(purchased:unknown,alreadyReversed:boolean){
  if(alreadyReversed)return {purchased,reversed:0,shortfall:0};
  const reversed=Math.min(100,purchased);return {purchased:purchased-reversed,reversed,shortfall:100-reversed};
 }
-export async function reconcileSandboxCharge(db:Firestore,c:SandboxConfig,paymentIntentId:string){
+export async function reconcileSandboxCharge(db:Firestore,c:SandboxConfig,paymentIntentId:string,transport:typeof fetch=fetch){
  if(db.databaseId==='(default)'||!/^pi_[A-Za-z0-9]+$/.test(paymentIntentId))throw Error('Invalid reconciliation');
- const account=await stripeRequest(c,'account');if(account?.id!==c.account)throw Error('Wrong account');
- const intent=await stripeRequest(c,'payment_intents/'+paymentIntentId+'?expand[]=latest_charge');
+ const account=await stripeRequest(c,'account',undefined,undefined,transport);if(account?.id!==c.account)throw Error('Wrong account');
+ const intent=await stripeRequest(c,'payment_intents/'+paymentIntentId+'?expand[]=latest_charge',undefined,undefined,transport);
  if(intent?.id!==paymentIntentId||intent.livemode!==false)throw Error('Invalid intent');
  const meta=intent.metadata;
  if(meta?.app!=='rentrack'||meta?.environment!=='sandbox'||meta?.offer!=='credits100')return 'ignored';
