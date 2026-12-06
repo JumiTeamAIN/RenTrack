@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import {classifySubscriptionEvent,syncSandboxSubscription} from './server/sandboxSubscriptions.ts';
 import {classifyPackEvent,fulfillSandboxPack} from './server/sandboxFulfillment.ts';
+import {billingSummary,sandboxSummary} from './server/billingSummary.ts';
 import {sandboxConfig} from './server/stripeSandbox.ts';
 import {createSandboxOrder} from './server/sandboxOrders.ts';
 import {parseCatalog,validAllowance} from './server/creditPlans.ts';
@@ -802,6 +803,49 @@ async function createApp() {
       });
       res.setHeader('Cache-Control','no-store');res.json({bound:true,testMode:true});
     }catch{res.sendStatus(503);}
+  });
+
+  // Read-only billing view. Never initialize accounts or expose payment identifiers.
+  app.get('/api/billing/summary',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
+    res.setHeader('Cache-Control','no-store');
+    const uid=req.authUser?.uid,hotelId=req.query.hotelId;
+    if(!uid||typeof hotelId!=='string'||!VALID_ID_REGEX.test(hotelId)){res.sendStatus(400);return;}
+    if(!adminApp||firestoreDatabaseId==='(default)'){res.sendStatus(503);return;}
+    if(!checkRateLimit('billing-summary:'+uid,30,60000)){res.sendStatus(429);return;}
+    try{
+      const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
+      if(verified.uid!==uid||!verified.email_verified){res.sendStatus(403);return;}
+      const db=getFirestore(adminApp,firestoreDatabaseId),hotel=db.collection('hotels').doc(hotelId);
+      const result=await db.runTransaction(async tx=>{
+        const [h,e]=await Promise.all([tx.get(hotel),tx.get(hotel.collection('employees').doc(uid))]);
+        if(!h.exists||e.data()?.status!=='active'||e.data()?.role!=='hotel_admin'||e.data()?.uid!==uid||e.data()?.hotelId!==hotelId)return null;
+        if(h.data()?.isDemo===true)return {kind:'demo',message:'Demo property. Live credit balances do not apply.'};
+        const [b,p,c]=await Promise.all([tx.get(hotel.collection('credit_accounts').doc('current')),tx.get(hotel.collection('credit_accounts').doc('policy')),tx.get(db.collection('billing_config').doc('credit_catalog'))]);
+        const enforced=process.env.RENTRACK_AI_CREDIT_ENFORCEMENT==='true'&&(process.env.RENTRACK_AI_CREDIT_PROPERTIES||'').split(',').map(x=>x.trim()).includes(hotelId);
+        return {kind:'live',...billingSummary(b.data(),p.data(),c.data(),new Date(),enforced)};
+      },{readOnly:true});
+      if(!result){res.sendStatus(403);return;}
+      res.json(result);
+    }catch{res.status(503).json({error:'Billing summary unavailable.'});}
+  });
+  app.get('/api/billing/sandbox-summary',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
+    res.setHeader('Cache-Control','no-store');
+    const config=sandboxConfig(process.env),uid=(process.env.RENTRACK_PLATFORM_OWNER_UID||'').trim(),actor=req.authUser;
+    if(!config||!uid||!adminApp||firestoreDatabaseId==='(default)'){res.sendStatus(503);return;}
+    if(actor?.uid!==uid||actor.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
+    if(!checkRateLimit('sandbox-summary:'+uid,30,60000)){res.sendStatus(429);return;}
+    try{
+      const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
+      if(verified.uid!==uid||!verified.email_verified||!(await hasTrustedPlatformOwner(uid))){res.sendStatus(403);return;}
+      const db=getFirestore(adminApp,firestoreDatabaseId),hotelId='demo_'+uid,hotel=db.collection('hotels').doc(hotelId);
+      const result=await db.runTransaction(async tx=>{
+        const [h,e,a,m,b,s,l]=await Promise.all([tx.get(hotel),tx.get(hotel.collection('employees').doc(uid)),tx.get(db.collection('platform_owners').doc(uid)),tx.get(db.collection('rentrack_sandbox_customers').doc(hotelId)),tx.get(db.collection('rentrack_sandbox_credit_balances').doc(hotelId)),tx.get(db.collection('rentrack_sandbox_subscriptions').doc(hotelId)),tx.get(db.collection('rentrack_sandbox_subscription_locks').doc(hotelId))]);
+        if(h.data()?.isDemo!==true||h.data()?.ownerUid!==uid||e.data()?.status!=='active'||e.data()?.role!=='hotel_admin'||a.data()?.uid!==uid||a.data()?.email!=='jumi@teamain.org'||a.data()?.status!=='active'||a.data()?.role!=='platform_owner'||m.data()?.uid!==uid||m.data()?.hotelId!==hotelId||m.data()?.account!==config.account||m.data()?.testMode!==true)return null;
+        return {...sandboxSummary(b.data(),s.data(),config.account,hotelId,Date.now()),subscriptionLocked:l.exists,packCents:config.amounts.credits100,proCents:config.amounts.professional,fulfillmentEnabled:process.env.RENTRACK_SANDBOX_FULFILLMENT_ENABLED==='true',subscriptionsEnabled:process.env.RENTRACK_SANDBOX_SUBSCRIPTIONS_ENABLED==='true'};
+      },{readOnly:true});
+      if(!result){res.sendStatus(403);return;}
+      res.json(result);
+    }catch{res.status(503).json({error:'Sandbox summary unavailable.'});}
   });
 
   // Dedicated sandbox checkout: no live credits, subscriptions or entitlements.
