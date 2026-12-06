@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import {sandboxCheckout,type SandboxConfig,type Offer} from './stripeSandbox.ts';
 // Dedicated sandbox collections. No production credit or entitlement writes.
 // Customer mapping must be provisioned by an approved, separate sandbox setup.
-export async function createSandboxOrder(db:Firestore,c:SandboxConfig,uid:string,offer:Offer,attempt:string){
+export async function createSandboxOrder(db:Firestore,c:SandboxConfig,uid:string,offer:Offer,attempt:string,transport:typeof fetch=fetch){
  if(db.databaseId==='(default)'||! /^[A-Za-z0-9_-]{1,128}$/.test(uid)||! /^[0-9a-f-]{36}$/.test(attempt))throw Error('Invalid sandbox order');
  const hotelId='demo_'+uid,hotel=db.collection('hotels').doc(hotelId),employee=hotel.collection('employees').doc(uid),owner=db.collection('platform_owners').doc(uid);
  const mapping=db.collection('rentrack_sandbox_customers').doc(hotelId);
@@ -29,7 +29,7 @@ export async function createSandboxOrder(db:Firestore,c:SandboxConfig,uid:string
   }
   tx.create(ref,next);return next;
  });
- const session=await sandboxCheckout(c,offer,orderId,order.customerId);
+ const session=await sandboxCheckout(c,offer,orderId,order.customerId,transport);
  await db.runTransaction(async tx=>{
   const current=await tx.get(ref);
   if(!current.exists||current.data()?.customerId!==order.customerId||current.data()?.offer!==offer||current.data()?.priceId!==order.priceId)throw Error('Order changed');
