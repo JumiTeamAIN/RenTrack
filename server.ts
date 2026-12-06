@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import {sandboxConfig} from './server/stripeSandbox.ts';
+import {createSandboxOrder} from './server/sandboxOrders.ts';
 import {parseCatalog,validAllowance} from './server/creditPlans.ts';
 import {normalizeUsage,parseRates,estimateUsd,type CostObservation} from './server/aiCost.ts';
 import {creditStore} from './server/creditStore.ts';
@@ -766,6 +768,22 @@ async function createApp() {
       });
       res.setHeader('Cache-Control','no-store');res.json({bound:true,testMode:true});
     }catch{res.sendStatus(503);}
+  });
+
+  // Dedicated sandbox checkout: no live credits, subscriptions or entitlements.
+  app.post('/api/billing/sandbox-checkout',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
+    res.setHeader('Cache-Control','no-store');
+    const config=sandboxConfig(process.env),uid=(process.env.RENTRACK_PLATFORM_OWNER_UID||'').trim(),actor=req.authUser;
+    if(!config||!uid||!adminApp||firestoreDatabaseId==='(default)'){res.sendStatus(503);return;}
+    if(actor?.uid!==uid||actor.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
+    if(!checkRateLimit('sandbox-checkout:'+uid,5,60000)){res.sendStatus(429);return;}
+    const {offer,attempt}=req.body||{};
+    if((offer!=='professional'&&offer!=='credits100')||typeof attempt!=='string'||! /^[0-9a-f-]{36}$/.test(attempt)){res.sendStatus(400);return;}
+    try{
+      const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
+      if(verified.uid!==uid||!verified.email_verified||verified.email?.toLowerCase()!=='jumi@teamain.org'||!(await hasTrustedPlatformOwner(uid))){res.sendStatus(403);return;}
+      res.json(await createSandboxOrder(getFirestore(adminApp,firestoreDatabaseId),config,uid,offer,attempt));
+    }catch{res.status(503).json({error:'Sandbox checkout unavailable. Verify approved test configuration and demo mapping.'});}
   });
 
   // Privileged Employee Invitation Email Delivery (Hotel Admin Own-Account Gmail OAuth)

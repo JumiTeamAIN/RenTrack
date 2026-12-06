@@ -21,6 +21,7 @@ jobs:
       - run: npm install --no-audit --no-fund
       - run: npm run lint
       - run: npm run build
+      - run: npx tsx --test tests/stripe-sandbox.test.ts
       - run: npx tsx --test tests/credit-plans.test.ts
       - run: npx tsx --test tests/ai-cost.test.ts
       - run: npx tsx --test tests/metered-ai.test.ts
