@@ -40,4 +40,4 @@ jobs:
       - run: npx tsx --test tests/test-checkout.test.ts
       - run: node --test tests/release-update.test.mjs
       - run: npx tsx --test tests/dashboard-filters.test.ts
-      - run: npx --yes firebase-tools emulators:exec --config firebase.regression.json --project demo-rentrack-regression --only firestore "node --test tests/*.rules.test.mjs"
+      - run: npx --yes firebase-tools emulators:exec --config firebase.regression.json --project demo-rentrack-regression --only firestore "node --test --test-concurrency=1 tests/*.rules.test.mjs"
