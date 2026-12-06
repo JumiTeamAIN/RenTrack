@@ -22,6 +22,7 @@ export async function createSandboxOrder(db:Firestore,c:SandboxConfig,uid:string
   }
   if(o.exists){
    const previous=o.data()!;
+   if(previous.fulfillmentStatus==='review_required'||previous.fulfillmentStatus==='fulfilled'||previous.checkoutClosed===true)throw Error('Order no longer available');
    for(const k of ['hotelId','uid','account','customerId','offer','priceId','amount','testMode'] as const)if(previous[k]!==next[k])throw Error('Conflicting order');
    if(typeof previous.createdAtMs!=='number'||Date.now()-previous.createdAtMs>12*3600000)throw Error('Expired sandbox attempt; start new order');
    return {...next,createdAtMs:previous.createdAtMs};
