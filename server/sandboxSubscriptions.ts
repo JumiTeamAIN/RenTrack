@@ -40,13 +40,13 @@ export function subscriptionAllowance(previous:any,state:NonNullable<ReturnType<
  if(previous?.periodKey===periodKey)return {periodKey,included:previous.included};
  return {periodKey,included:allowance};
 }
-export async function syncSandboxSubscription(db:Firestore,c:SandboxConfig,event:Extract<SubscriptionEvent,{kind:'subscription'}>){
+export async function syncSandboxSubscription(db:Firestore,c:SandboxConfig,event:Extract<SubscriptionEvent,{kind:'subscription'}>,transport:typeof fetch=fetch){
  if(db.databaseId==='(default)')throw Error('Named database required');
  const ref=db.collection('rentrack_sandbox_orders').doc(event.orderId),initial=(await ref.get()).data() as SubscriptionOrder|undefined;
  if(!initial||initial.account!==c.account||initial.offer!=='professional'||!/^cs_test_[A-Za-z0-9_]+$/.test(initial.sessionId||'')||(event.sessionId&&event.sessionId!==initial.sessionId))throw Error('Subscription order unavailable');
- const account=await stripeRequest(c,'account');if(account?.id!==c.account)throw Error('Wrong account');
+ const account=await stripeRequest(c,'account',undefined,undefined,transport);if(account?.id!==c.account)throw Error('Wrong account');
  const observedAt=Date.now();
- const [session,sub]=await Promise.all([stripeRequest(c,'checkout/sessions/'+initial.sessionId),stripeRequest(c,'subscriptions/'+event.subscriptionId+'?expand[]=latest_invoice')]);
+ const [session,sub]=await Promise.all([stripeRequest(c,'checkout/sessions/'+initial.sessionId,undefined,undefined,transport),stripeRequest(c,'subscriptions/'+event.subscriptionId+'?expand[]=latest_invoice',undefined,undefined,transport)]);
  const state=verifiedSubscription(c,initial,event.orderId,session,sub,observedAt);if(!state)throw Error('Subscription verification failed');
  const hotel=db.collection('hotels').doc(initial.hotelId),owner=db.collection('platform_owners').doc(initial.uid),mapping=db.collection('rentrack_sandbox_customers').doc(initial.hotelId),lock=db.collection('rentrack_sandbox_subscription_locks').doc(initial.hotelId),snapshot=db.collection('rentrack_sandbox_subscriptions').doc(initial.hotelId),catalog=db.collection('billing_config').doc('credit_catalog');
  return db.runTransaction(async tx=>{

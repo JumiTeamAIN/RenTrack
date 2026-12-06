@@ -46,12 +46,12 @@ export function addSandboxCredits(balance:unknown,credits:100):number{
 }
 // One transaction per paid order and globally unique payment intent within this sandbox.
 // No access to live credit_accounts, credit_operations, or billing/access.
-export async function fulfillSandboxPack(db:Firestore,c:SandboxConfig,orderId:string,sessionId:string){
+export async function fulfillSandboxPack(db:Firestore,c:SandboxConfig,orderId:string,sessionId:string,transport:typeof fetch=fetch){
  if(db.databaseId==='(default)'||! /^[a-f0-9]{64}$/.test(orderId))throw Error('Invalid sandbox order');
  const orderRef=db.collection('rentrack_sandbox_orders').doc(orderId);
  const initial=(await orderRef.get()).data() as PackOrder|undefined;
  if(!initial||initial.account!==c.account||initial.offer!=='credits100'||initial.testMode!==true)throw Error('Sandbox order unavailable');
- const verified=await retrievePaidPack(c,initial,orderId,sessionId);
+ const verified=await retrievePaidPack(c,initial,orderId,sessionId,transport);
  if(!verified)return 'unpaid';
  const hotel=db.collection('hotels').doc(initial.hotelId);
  const mapping=db.collection('rentrack_sandbox_customers').doc(initial.hotelId);
