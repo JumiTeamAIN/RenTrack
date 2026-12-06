@@ -58,9 +58,11 @@ export async function fulfillSandboxPack(db:Firestore,c:SandboxConfig,orderId:st
  const owner=db.collection('platform_owners').doc(initial.uid);
  const balance=db.collection('rentrack_sandbox_credit_balances').doc(initial.hotelId);
  const grant=db.collection('rentrack_sandbox_credit_grants').doc(orderId);
+ const review=db.collection('rentrack_sandbox_payment_reviews').doc(orderId);
  const payment=db.collection('rentrack_sandbox_payment_claims').doc(createHash('sha256').update(JSON.stringify([c.account,verified.paymentIntentId])).digest('hex'));
  return db.runTransaction(async tx=>{
-  const [o,h,m,a,e,b,g,p]=await Promise.all([tx.get(orderRef),tx.get(hotel),tx.get(mapping),tx.get(owner),tx.get(hotel.collection('employees').doc(initial.uid)),tx.get(balance),tx.get(grant),tx.get(payment)]);
+  const [o,h,m,a,e,b,g,p,r]=await Promise.all([tx.get(orderRef),tx.get(hotel),tx.get(mapping),tx.get(owner),tx.get(hotel.collection('employees').doc(initial.uid)),tx.get(balance),tx.get(grant),tx.get(payment),tx.get(review)]);
+  if(r.exists)throw Error('Payment requires review');
   const current=o.data(),customer=m.data(),actor=a.data(),member=e.data();
   for(const key of ['hotelId','uid','account','customerId','offer','priceId','amount','testMode','sessionId'] as const)if(current?.[key]!==initial[key])throw Error('Order binding changed');
   if(g.exists||p.exists){
