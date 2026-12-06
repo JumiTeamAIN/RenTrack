@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import {classifyReconciliationEvent,reconcileSandboxCharge} from './server/sandboxReconciliation.ts';
 import {classifySubscriptionEvent,syncSandboxSubscription} from './server/sandboxSubscriptions.ts';
 import {classifyPackEvent,fulfillSandboxPack} from './server/sandboxFulfillment.ts';
+import {commercialReadiness} from './server/commercialReadiness.ts';
 import {billingSummary,sandboxSummary} from './server/billingSummary.ts';
 import {sandboxConfig} from './server/stripeSandbox.ts';
 import {createSandboxOrder} from './server/sandboxOrders.ts';
@@ -817,6 +818,29 @@ async function createApp() {
       });
       res.setHeader('Cache-Control','no-store');res.json({bound:true,testMode:true});
     }catch{res.sendStatus(503);}
+  });
+
+  // Owner-only readiness diagnostics; no mutation or commercial activation endpoint.
+  app.get('/api/platform/commercial-readiness',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
+    res.setHeader('Cache-Control','no-store');
+    const uid=(process.env.RENTRACK_PLATFORM_OWNER_UID||'').trim(),actor=req.authUser;
+    if(!uid||!adminApp||firestoreDatabaseId==='(default)'){res.sendStatus(503);return;}
+    if(actor?.uid!==uid||actor.email?.toLowerCase()!=='jumi@teamain.org'){res.sendStatus(403);return;}
+    if(!checkRateLimit('commercial-readiness:'+uid,20,60000)){res.sendStatus(429);return;}
+    try{
+      const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
+      if(verified.uid!==uid||!verified.email_verified||verified.email?.toLowerCase()!=='jumi@teamain.org'||!(await hasTrustedPlatformOwner(uid))){res.sendStatus(403);return;}
+      const db=getFirestore(adminApp,firestoreDatabaseId);
+      const result=await db.runTransaction(async tx=>{
+        const [owner,billing,onboarding]=await Promise.all([tx.get(db.collection('platform_owners').doc(uid)),tx.get(db.collection('billing_config').doc('access')),tx.get(db.collection('platform_settings').doc('onboarding'))]);
+        const a=owner.data();
+        if(a?.uid!==uid||a?.email!=='jumi@teamain.org'||a?.status!=='active'||a?.role!=='platform_owner')return null;
+        const revision=process.env.K_REVISION??'';
+        return commercialReadiness({env:process.env,namedDatabase:true,adminInitialized:true,releaseId:RELEASE_ID,frontendBuildId:servedFrontendBuildId()??null,buildGitCommit:servedManifestCommit()??null,runtimeRevision:/^[a-zA-Z0-9_-]{1,128}$/.test(revision)?revision:null,legacyBillingPolicy:billing.data(),onboardingPolicy:onboarding.data()});
+      },{readOnly:true});
+      if(!result){res.sendStatus(403);return;}
+      res.json(result);
+    }catch{res.status(503).json({error:'Commercial readiness report unavailable.'});}
   });
 
   // Read-only billing view. Never initialize accounts or expose payment identifiers.
