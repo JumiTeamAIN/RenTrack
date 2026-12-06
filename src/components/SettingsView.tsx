@@ -60,6 +60,7 @@ import type {
   StorageLocation,
   UserRole,
 } from '../types';
+import { BillingPanel } from './BillingPanel';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface SettingsViewProps {
@@ -1376,6 +1377,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       )}
 
       {/* Tab 4: AI Controls, Demo Reset, and Architecture Readiness */}
+      {tab === 'ai' && isAdmin && employee.role === 'hotel_admin' && currentUser && <BillingPanel key={hotel.id+':'+currentUser.uid} user={currentUser} hotelId={hotel.id}/>}
       {tab === 'ai' && isAdmin && (
         <div className="space-y-6 max-w-3xl">
           <form
