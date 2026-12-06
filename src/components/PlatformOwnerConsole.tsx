@@ -1,5 +1,6 @@
 import {useCallback,useEffect,useState} from 'react';
 import type {User} from 'firebase/auth';
+import {CommercialReadinessPanel} from './CommercialReadinessPanel';
 import {SandboxBillingPanel} from './BillingPanel';
 import {CreditCatalogPanel} from './CreditCatalogPanel';
 type Property={id:string;name:string;isDemo:boolean;ownerName:string|null;ownerEmail:string|null;ownerStatus:string;billingStatus:string;validUntil:string|null;aiUsageCount:number|null;aiMonthlyLimit:number|null};
@@ -61,6 +62,7 @@ export function PlatformOwnerConsole({user,onBack,onSignOut}:{user:User;onBack:(
    </div><p className="text-xs text-slate-500">Stripe billing overrides and guest record support access are not enabled.</p>
    <CreditCatalogPanel user={user}/>
    <SandboxBillingPanel key={user.uid} user={user}/>
+   <CommercialReadinessPanel key={'readiness-'+user.uid} user={user}/>
    {recoveryMessage&&<p role="status" className="border rounded-lg p-3">{recoveryMessage}</p>}
    {recovery&&<section role="dialog" aria-label="Property access recovery" className="bg-white border border-amber-300 rounded-xl p-5 space-y-4 max-w-2xl">
     <h2 className="font-bold text-lg">Recover {recovery.name}</h2>
