@@ -21,6 +21,7 @@ jobs:
       - run: npm install --no-audit --no-fund
       - run: npm run lint
       - run: npm run build
+      - run: npx tsx --test tests/sandbox-reconciliation.test.ts
       - run: npx tsx --test tests/billing-summary.test.ts
       - run: npx tsx --test tests/sandbox-subscriptions.test.ts
       - run: npx tsx --test tests/sandbox-fulfillment.test.ts
@@ -39,4 +40,4 @@ jobs:
       - run: npx tsx --test tests/test-checkout.test.ts
       - run: node --test tests/release-update.test.mjs
       - run: npx tsx --test tests/dashboard-filters.test.ts
-      - run: npx --yes firebase-tools emulators:exec --config firebase.regression.json --project demo-rentrack-regression --only firestore "node --test tests/*.rules.test.mjs"
+      - run: npx --yes firebase-tools emulators:exec --config firebase.regression.json --project demo-rentrack-regression --only firestore "node --test --test-concurrency=1 tests/*.rules.test.mjs"

@@ -14,7 +14,7 @@ after(()=>deleteAdmin(admin));
 const roles=['hotel_admin','manager','associate'];
 async function scenario(label, role, allowed, operation, flags={}) {
  const hotelId='qa_'+label, uid='uid_'+label, base='hotels/'+hotelId, now=Timestamp.now();
- await adb.doc(base).set({id:hotelId,signatureRequiredForRelease:true});
+ await adb.doc(base).set({id:hotelId,isDemo:false,signatureRequiredForRelease:true});
  const memberBase=flags.crossProperty?'hotels/qa_other_'+label:base;
  await adb.doc(memberBase+'/employees/'+uid).set({uid,hotelId:flags.crossProperty?'qa_other_'+label:hotelId,role,status:flags.inactive?'deactivated':'active'});
  await adb.doc(base+'/storage_locations/loc').set({id:'loc',hotelId,name:'Cabinet',active:true});

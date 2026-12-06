@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import {classifyReconciliationEvent,reconcileSandboxCharge} from './server/sandboxReconciliation.ts';
 import {classifySubscriptionEvent,syncSandboxSubscription} from './server/sandboxSubscriptions.ts';
 import {classifyPackEvent,fulfillSandboxPack} from './server/sandboxFulfillment.ts';
 import {billingSummary,sandboxSummary} from './server/billingSummary.ts';
@@ -488,6 +489,19 @@ async function createApp() {
     let event;
     try{event=JSON.parse(req.body.toString('utf8'));}catch{res.sendStatus(400);return;}
     if(event?.account!==undefined&&event.account!==config.account){res.sendStatus(400);return;}
+    const reconciliation=classifyReconciliationEvent(event);
+    if(reconciliation.kind==='invalid'){res.sendStatus(400);return;}
+    if(reconciliation.kind==='invoice'||reconciliation.kind==='charge'){
+      if(process.env.RENTRACK_SANDBOX_RECONCILIATION_ENABLED!=='true'){res.sendStatus(503);return;}
+      if(reconciliation.kind==='invoice'&&process.env.RENTRACK_SANDBOX_SUBSCRIPTIONS_ENABLED!=='true'){res.sendStatus(503);return;}
+      try{
+        const db=getFirestore(adminApp,firestoreDatabaseId);
+        if(reconciliation.kind==='invoice')await syncSandboxSubscription(db,config,{kind:'subscription',orderId:reconciliation.orderId,subscriptionId:reconciliation.subscriptionId});
+        else await reconcileSandboxCharge(db,config,reconciliation.paymentIntentId);
+        res.sendStatus(200);
+      }catch{res.sendStatus(503);}
+      return;
+    }
     const action=classifyPackEvent(event);
     if(action.kind==='invalid'){res.sendStatus(400);return;}
     if(action.kind==='ignore'){
@@ -857,6 +871,7 @@ async function createApp() {
     if(!checkRateLimit('sandbox-checkout:'+uid,5,60000)){res.sendStatus(429);return;}
     const {offer,attempt}=req.body||{};
     if((offer!=='professional'&&offer!=='credits100')||typeof attempt!=='string'||! /^[0-9a-f-]{36}$/.test(attempt)){res.sendStatus(400);return;}
+    if(process.env.RENTRACK_SANDBOX_FULFILLMENT_ENABLED!=='true'||(offer==='professional'&&process.env.RENTRACK_SANDBOX_SUBSCRIPTIONS_ENABLED!=='true')){res.sendStatus(503);return;}
     try{
       const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
       if(verified.uid!==uid||!verified.email_verified||verified.email?.toLowerCase()!=='jumi@teamain.org'||!(await hasTrustedPlatformOwner(uid))){res.sendStatus(403);return;}
