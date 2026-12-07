@@ -13,6 +13,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { PlatformOwnerConsole } from './components/PlatformOwnerConsole';
+import { AiCreditCounter } from './components/AiCreditCounter';
 import { AppShell } from './components/AppShell';
 import { DeploymentStatus } from './components/DeploymentStatus';
 import { AuthGate, type AuthScreenMode, type InviteLinkNotice } from './components/AuthGate';
@@ -690,6 +691,7 @@ function MainApp() {
       simulateOutage={simulateOutage}
       onToggleOutage={setSimulateOutage}
     >
+      <AiCreditCounter key={user.uid+':'+hotel.id} user={user} hotelId={hotel.id} onManage={()=>handleNavigate('settings')}/>
       {activeTab === 'dashboard' && (
         <DashboardView
           hotel={hotel}
