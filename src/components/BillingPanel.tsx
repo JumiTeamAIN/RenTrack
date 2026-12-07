@@ -1,12 +1,12 @@
 import {useEffect,useRef,useState} from 'react';
 import type {User} from 'firebase/auth';
-type Live={kind:'live';month:string;initialized:boolean;plan:string;allowance:number;included:number|null;purchased:number|null;pending:number|null;enforced:boolean;projected?:boolean}|{kind:'demo';message:string};
+type Live={kind:'live';month:string;initialized:boolean;plan:string;allowance:number;included:number|null;purchased:number|null;pending:number|null;enforced:boolean;projected?:boolean;resetAt?:string}|{kind:'demo';message:string};
 type Sandbox={testMode:true;purchased:number;plan:string;included:number;status:string;periodEndMs:number|null;cancelAtPeriodEnd:boolean;subscriptionLocked:boolean;packCents:number;proCents:number;fulfillmentEnabled:boolean;subscriptionsEnabled:boolean};
 const money=(n:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(n/100);
 export function BillingPanel({user,hotelId}:{user:User;hotelId:string}){
  const [data,setData]=useState<Live|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
  const request=useRef(0);
- useEffect(()=>{request.current++;setData(null);setError('');setBusy(false);return()=>{request.current++;};},[user.uid,hotelId]);
+ useEffect(()=>{request.current++;setData(null);setError('');setBusy(false);void load();return()=>{request.current++;};},[user.uid,hotelId]);
  async function load(){
   const seq=++request.current;setBusy(true);setError('');setData(null);
   try{const token=await user.getIdToken(true),res=await fetch('/api/billing/summary?hotelId='+encodeURIComponent(hotelId),{headers:{Authorization:'Bearer '+token},cache:'no-store'});if(!res.ok)throw Error('Billing summary unavailable. Contact support.');const result=await res.json();if(seq===request.current)setData(result);}
@@ -17,8 +17,8 @@ export function BillingPanel({user,hotelId}:{user:User;hotelId:string}){
   <p className="text-sm text-slate-600">Billing preview. Purchases and subscription changes are not available yet. Core records are unaffected by this view.</p>
   {error&&<p role="alert" className="text-red-700">{error}</p>}
   {data?.kind==='demo'&&<p>{data.message}</p>}
-  {data?.kind==='live'&&<><p className="text-sm">{data.plan==='professional'?'Professional':'Essential'} · UTC month {data.month} · {data.enforced?'AI credit metering enabled':'AI credit metering disabled'}</p>
-   {!data.initialized?<p className="text-sm">No ledger initialized. Proposed allowance: {data.allowance.toLocaleString()}. Actual balance is not available.</p>:<>
+  {data?.kind==='live'&&<><p className="text-sm">{data.plan==='professional'?'Professional':'Essential'} · UTC month {data.month}{data.resetAt?' · Resets '+new Date(data.resetAt).toLocaleString():''} · {data.enforced?'AI credit metering enabled':'AI credit metering disabled'}</p>
+   {!data.initialized?<p className="text-sm">No ledger initialized. Proposed allowance: {data.allowance.toLocaleString()}. Actual balance is not available until metering initializes the ledger.</p>:<>
     {data.projected&&<p className="text-sm">Projected after next ledger rollover; not yet persisted.</p>}
     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">{[['Monthly allowance',data.allowance],['Included remaining',data.included],['Purchased remaining',data.purchased],['Pending reservations',data.pending]].map(([label,n])=><div key={label} className="border rounded-lg p-3"><p className="text-xs text-slate-600">{label}</p><p className="font-bold text-lg">{typeof n==='number'?n.toLocaleString():'Unavailable'}</p></div>)}</div>
    </>}

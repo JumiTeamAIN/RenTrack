@@ -99,6 +99,7 @@ export async function extractPackageWithAI(params: {
   });
 
   const data = (await res.json().catch(() => ({}))) as Partial<PackageExtractionResult> & { error?: string };
+  window.dispatchEvent(new CustomEvent('rentrack:ai-credit-refresh',{detail:{hotelId:params.hotel.id}}));
   if (!res.ok) {
     throw new Error(data.error || 'AI label extraction unavailable. Please enter details manually.');
   }
@@ -134,6 +135,7 @@ export async function analyzeFoundItemWithAI(params: {
   });
 
   const data = (await res.json().catch(() => ({}))) as Partial<FoundItemAnalysisResult> & { error?: string };
+  window.dispatchEvent(new CustomEvent('rentrack:ai-credit-refresh',{detail:{hotelId:params.hotel.id}}));
   if (!res.ok) {
     throw new Error(data.error || 'AI item analysis unavailable. Please describe the item manually.');
   }
@@ -183,6 +185,7 @@ export async function searchLostFoundWithAI(params: {
     disclaimer?: string;
     error?: string;
   };
+  window.dispatchEvent(new CustomEvent('rentrack:ai-credit-refresh',{detail:{hotelId:params.hotel.id}}));
   if (!res.ok) {
     throw new Error(data.error || 'AI search unavailable. Showing keyword search results instead.');
   }
