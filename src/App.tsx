@@ -587,6 +587,15 @@ function MainApp() {
       platformOwnerDoc?.role === 'platform_owner' && platformOwnerDoc?.status === 'active'
   );
 
+  useEffect(()=>{
+    if(!isPlatformOwner||!user||hotel?.id!=='demo_'+user.uid||hotel.isDemo!==true)return;
+    const result=new URLSearchParams(window.location.search).get('rentrack_sandbox');
+    if(result==='complete'||result==='cancelled'){
+      setDemoRoleOverride(null);
+      setActiveTab('settings');
+    }
+  },[isPlatformOwner,user,hotel?.id,hotel?.isDemo]);
+
   const canOnboardLiveProperty = isUserAuthorizedForLiveOnboarding({
     email: user?.email,
     isPlatformOwner,

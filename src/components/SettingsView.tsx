@@ -119,7 +119,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const publicLinkAvailable = Boolean(getPublishedAppBaseUrl(publicAppUrl));
 
   const [tab, setTab] = useState<'property' | 'locations' | 'team' | 'ai' | 'account' | 'platform'>(
-    'property'
+    ()=>{
+      const returned=new URLSearchParams(window.location.search).get('rentrack_sandbox');
+      return isPlatformOwner&&hotel.isDemo&&(returned==='complete'||returned==='cancelled')?'ai':'property';
+    }
   );
 
   // Archival is a read-only roster classification; access remains deactivated.
