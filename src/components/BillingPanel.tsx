@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import type {User} from 'firebase/auth';
-type Live={kind:'live';month:string;initialized:boolean;plan:string;allowance:number;included:number|null;purchased:number|null;complimentary?:number|null;unlimited?:boolean;pending:number|null;enforced:boolean;projected?:boolean;resetAt?:string}|{kind:'demo';message:string};
+type Live={kind:'live';month:string;initialized:boolean;plan:string;allowance:number;included:number|null;purchased:number|null;complimentary?:number|null;unlimited?:boolean;pending:number|null;enforced:boolean;projected?:boolean;resetAt?:string;freemiumPilot?:boolean;canInitialize?:boolean}|{kind:'demo';message:string};
 type Sandbox={testMode:true;purchased:number;plan:string;included:number;status:string;periodEndMs:number|null;cancelAtPeriodEnd:boolean;subscriptionLocked:boolean;packCents:number;proCents:number;fulfillmentEnabled:boolean;subscriptionsEnabled:boolean};
 const money=(n:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(n/100);
 export function BillingPanel({user,hotelId}:{user:User;hotelId:string}){
@@ -12,12 +12,33 @@ export function BillingPanel({user,hotelId}:{user:User;hotelId:string}){
   try{const token=await user.getIdToken(true),res=await fetch('/api/billing/summary?hotelId='+encodeURIComponent(hotelId),{headers:{Authorization:'Bearer '+token},cache:'no-store'});if(!res.ok)throw Error('Billing summary unavailable. Contact support.');const result=await res.json();if(seq===request.current)setData(result);}
   catch{if(seq===request.current)setError('Billing summary unavailable. Contact support.');}finally{if(seq===request.current)setBusy(false);}
  }
+ async function initialize(){
+  const seq=++request.current;
+  setBusy(true);setError('');
+  try{
+   const token=await user.getIdToken();
+   const response=await fetch('/api/billing/freemium-setup',{
+    method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+    body:JSON.stringify({hotelId}),
+   });
+   const result=await response.json().catch(()=>null);
+   if(!response.ok||result?.initialized!==true)throw Error(result?.error??'Free plan setup is unavailable.');
+   if(seq!==request.current)return;
+   window.dispatchEvent(new CustomEvent('rentrack:ai-credit-refresh',{detail:{hotelId}}));
+   await load();
+  }catch(cause){
+   if(seq===request.current)setError(cause instanceof Error?cause.message:'Free plan setup is unavailable.');
+  }finally{
+   if(seq===request.current)setBusy(false);
+  }
+ }
  return <section className="bg-white border rounded-xl p-4 space-y-4">
   <div className="flex flex-wrap justify-between gap-2 items-center"><h2 className="font-bold text-lg">Plans &amp; AI credits</h2><button disabled={busy} onClick={()=>void load()} className="border rounded-lg px-3 py-2">Load / refresh balance</button></div>
-  <p className="text-sm text-slate-600">Billing preview. Purchases and subscription changes are not available yet. Core records are unaffected by this view.</p>
+  <p className="text-sm text-slate-600">{data?.kind==='live'&&data.freemiumPilot?'No payment card is required. Manual entry remains available when AI credits run out.':'Billing preview. Purchases and subscription changes are not available yet.'}</p>
   {error&&<p role="alert" className="text-red-700">{error}</p>}
   {data?.kind==='demo'&&<p>{data.message}</p>}
   {data?.kind==='live'&&<><p className="text-sm">{data.plan==='professional'?'Professional':'Essential'} · UTC month {data.month}{data.resetAt?' · Resets '+new Date(data.resetAt).toLocaleString():''} · {data.enforced?'AI credit metering enabled':'AI credit metering disabled'}</p>
+   {data.canInitialize&&<button disabled={busy} onClick={()=>void initialize()} className="bg-teal-800 text-white rounded-lg px-3 py-2">Set up AI credits</button>}
    {data.unlimited&&<p className="text-sm">Unlimited AI credits</p>}
    {!data.initialized?<p className="text-sm">No ledger initialized. Proposed allowance: {data.allowance.toLocaleString()}. Actual balance is not available until metering initializes the ledger.</p>:<>
     {data.projected&&<p className="text-sm">Projected after next ledger rollover; not yet persisted.</p>}

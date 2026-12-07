@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import {initializeFreemiumPilot,isCreditMetered,isFreemiumPilot} from './server/freemiumPilot.ts';
 import {classifyReconciliationEvent,reconcileSandboxCharge} from './server/sandboxReconciliation.ts';
 import {classifySubscriptionEvent,syncSandboxSubscription} from './server/sandboxSubscriptions.ts';
 import {classifyPackEvent,fulfillSandboxPack} from './server/sandboxFulfillment.ts';
@@ -393,6 +394,7 @@ async function authorizePaidOperation(req: AuthenticatedRequest,res: Response,ho
     const hotel=await fetchFirestoreDocumentWithCallerToken(['hotels',hotelId],token);
     if(!hotel.ok){res.status(403).json({error:'Property unavailable.'});return false;}
     if(hotel.data.isDemo===true)return true;
+    if(hotel.data.isDemo===false&&adminApp&&firestoreDatabaseId!=='(default)'&&isFreemiumPilot(process.env,hotelId))return true;
     const policy=await fetchFirestoreDocumentWithCallerToken(['billing_config','access'],token);
     if(!policy.ok && policy.status===404)return true;
     if(!policy.ok){res.status(503).json({error:'Unable to verify billing policy.'});return false;}
@@ -405,9 +407,7 @@ async function authorizePaidOperation(req: AuthenticatedRequest,res: Response,ho
 
 // Only an explicitly enabled, server-owned property allowlist may enter metering.
 async function runCreditMetered<T>(hotelId:string,uid:string,kind:string,key:string,task:()=>Promise<T>):Promise<T>{
- if(process.env.RENTRACK_AI_CREDIT_ENFORCEMENT!=='true')return task();
- const allowed=(process.env.RENTRACK_AI_CREDIT_PROPERTIES||'').split(',').map(x=>x.trim()).filter(Boolean);
- if(!allowed.includes(hotelId))return task();
+ if(!isCreditMetered(process.env,hotelId))return task();
  if(!adminApp||firestoreDatabaseId==='(default)')throw new CreditGateError('AI_CREDIT_UNAVAILABLE');
  const db=getFirestore(adminApp,firestoreDatabaseId);
  // Transactional store rechecks live property, membership and server-owned plan.
@@ -850,6 +850,25 @@ async function createApp() {
     }catch{res.status(503).json({error:'Commercial readiness report unavailable.'});}
   });
 
+  app.post('/api/billing/freemium-setup',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
+    res.setHeader('Cache-Control','no-store');
+    const uid=req.authUser?.uid,hotelId=req.body?.hotelId;
+    if(!uid||typeof hotelId!=='string'||!VALID_ID_REGEX.test(hotelId)){res.sendStatus(400);return;}
+    if(!adminApp||firestoreDatabaseId==='(default)'||!isFreemiumPilot(process.env,hotelId)){
+      res.status(403).json({error:'Free plan setup is unavailable for this property.'});return;
+    }
+    if(!checkRateLimit('freemium-setup:'+uid,5,60000)){res.sendStatus(429);return;}
+    try{
+      const verified=await getAuth(adminApp).verifyIdToken(req.authToken!,true);
+      if(verified.uid!==uid||!verified.email_verified){res.sendStatus(403);return;}
+      const initialized=await initializeFreemiumPilot(getFirestore(adminApp,firestoreDatabaseId),hotelId,uid);
+      if(!initialized){res.sendStatus(403);return;}
+      res.json({initialized:true});
+    }catch{
+      res.status(503).json({error:'Free plan setup could not be confirmed. Refresh the balance before retrying.'});
+    }
+  });
+
   // Read-only billing view. Never initialize accounts or expose payment identifiers.
   app.get('/api/billing/summary',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{
     res.setHeader('Cache-Control','no-store');
@@ -867,9 +886,10 @@ async function createApp() {
         if(h.data()?.isDemo===true)return {kind:'demo',message:'Demo property. Live credit balances do not apply.'};
         if(h.data()?.isDemo!==false)return null;
         const [b,p,c]=await Promise.all([tx.get(hotel.collection('credit_accounts').doc('current')),tx.get(hotel.collection('credit_accounts').doc('policy')),tx.get(db.collection('billing_config').doc('credit_catalog'))]);
-        const enforced=process.env.RENTRACK_AI_CREDIT_ENFORCEMENT==='true'&&(process.env.RENTRACK_AI_CREDIT_PROPERTIES||'').split(',').map(x=>x.trim()).includes(hotelId);
+        const enforced=isCreditMetered(process.env,hotelId);
+        const freemiumPilot=isFreemiumPilot(process.env,hotelId);
         const now=new Date();
-        return {kind:'live',...billingSummary(b.data(),p.data(),c.data(),now,enforced),resetAt:new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()+1,1)).toISOString(),canManageBilling:e.data()?.role==='hotel_admin'};
+        return {kind:'live',...billingSummary(b.data(),p.data(),c.data(),now,enforced),freemiumPilot,canInitialize:freemiumPilot&&h.data()?.ownerUid===uid&&e.data()?.role==='hotel_admin'&&!b.exists,resetAt:new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()+1,1)).toISOString(),canManageBilling:e.data()?.role==='hotel_admin'};
       },{readOnly:true});
       if(!result){res.sendStatus(403);return;}
       res.json(result);
