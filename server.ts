@@ -6,6 +6,7 @@ import {commercialReadiness} from './server/commercialReadiness.ts';
 import {billingSummary,sandboxSummary} from './server/billingSummary.ts';
 import {sandboxConfig} from './server/stripeSandbox.ts';
 import {createSandboxOrder} from './server/sandboxOrders.ts';
+import {propertyCreditPolicyHandler} from './server/propertyCreditPolicy.ts';
 import {parseCatalog,validAllowance} from './server/creditPlans.ts';
 import {normalizeUsage,parseRates,estimateUsd,type CostObservation} from './server/aiCost.ts';
 import {creditStore} from './server/creditStore.ts';
@@ -751,6 +752,12 @@ async function createApp() {
       res.json({completed:true});
     }catch(error){platformDiagnostic('pilot',stage,error);res.status(409).json({error:'Pilot change not completed. Verify property and existing entitlement.'});}
   });
+
+  const propertyCreditPolicy = propertyCreditPolicyHandler({
+    adminApp, firestoreDatabaseId, checkRateLimit,
+  });
+  app.get('/api/platform/property-credits',requireFirebaseAuth,propertyCreditPolicy);
+  app.post('/api/platform/property-credits',requireFirebaseAuth,propertyCreditPolicy);
 
   // Read-only catalog preview; changes are staged through separately enabled owner endpoints.
   app.get('/api/platform/credit-catalog',requireFirebaseAuth,async(req:AuthenticatedRequest,res)=>{

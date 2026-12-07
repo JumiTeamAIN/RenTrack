@@ -52,7 +52,7 @@ async function incrementHotelAiUsage(hotel: HotelProperty): Promise<void> {
   }
 }
 
-function assertAiQuota(hotel: HotelProperty, simulateOutage: boolean): void {
+async function assertAiQuota(hotel: HotelProperty, simulateOutage: boolean, idToken: string): Promise<void> {
   if (simulateOutage) {
     throw new Error('AI service outage simulation is active. Continue using manual entry.');
   }
@@ -62,6 +62,12 @@ function assertAiQuota(hotel: HotelProperty, simulateOutage: boolean): void {
   const monthKey = currentMonthKey();
   const currentUsage = hotel.aiUsageMonthKey === monthKey ? hotel.aiUsageCount : 0;
   if (hotel.aiMonthlyLimit > 0 && currentUsage >= hotel.aiMonthlyLimit) {
+    // Keep the legacy limit for existing properties and honor server-owned unlimited access.
+    const summary = await fetch('/api/billing/summary?hotelId='+encodeURIComponent(hotel.id), {
+      headers: {Authorization: 'Bearer '+idToken},
+      cache: 'no-store',
+    }).then(response => response.ok ? response.json() : null).catch(() => null);
+    if(summary?.kind==='live'&&summary.unlimited===true)return;
     throw new Error(
       `Monthly AI limit (${hotel.aiMonthlyLimit}) reached for this property. Manual entry remains fully operational.`
     );
@@ -76,10 +82,10 @@ export async function extractPackageWithAI(params: {
   simulateOutage?: boolean;
   idempotencyKey?: string;
 }): Promise<PackageExtractionResult> {
-  assertAiQuota(params.hotel, Boolean(params.simulateOutage));
   const user = auth.currentUser;
   if (!user) throw new Error('Authentication required.');
   const idToken = await user.getIdToken();
+  await assertAiQuota(params.hotel, Boolean(params.simulateOutage), idToken);
 
   const res = await fetch('/api/ai/extract-package', {
     method: 'POST',
@@ -113,10 +119,10 @@ export async function analyzeFoundItemWithAI(params: {
   simulateOutage?: boolean;
   idempotencyKey?: string;
 }): Promise<FoundItemAnalysisResult> {
-  assertAiQuota(params.hotel, Boolean(params.simulateOutage));
   const user = auth.currentUser;
   if (!user) throw new Error('Authentication required.');
   const idToken = await user.getIdToken();
+  await assertAiQuota(params.hotel, Boolean(params.simulateOutage), idToken);
 
   const res = await fetch('/api/ai/analyze-found-item', {
     method: 'POST',
@@ -160,10 +166,10 @@ export async function searchLostFoundWithAI(params: {
   }>;
   simulateOutage?: boolean;
 }): Promise<{ matches: AISearchMatch[]; disclaimer: string }> {
-  assertAiQuota(params.hotel, Boolean(params.simulateOutage));
   const user = auth.currentUser;
   if (!user) throw new Error('Authentication required.');
   const idToken = await user.getIdToken();
+  await assertAiQuota(params.hotel, Boolean(params.simulateOutage), idToken);
 
   const res = await fetch('/api/ai/search-lost-found', {
     method: 'POST',
