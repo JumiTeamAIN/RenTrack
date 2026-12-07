@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import type {User} from 'firebase/auth';
-type Live={kind:'live';month:string;initialized:boolean;plan:string;allowance:number;included:number|null;purchased:number|null;pending:number|null;enforced:boolean;projected?:boolean;resetAt?:string}|{kind:'demo';message:string};
+type Live={kind:'live';month:string;initialized:boolean;plan:string;allowance:number;included:number|null;purchased:number|null;complimentary?:number|null;unlimited?:boolean;pending:number|null;enforced:boolean;projected?:boolean;resetAt?:string}|{kind:'demo';message:string};
 type Sandbox={testMode:true;purchased:number;plan:string;included:number;status:string;periodEndMs:number|null;cancelAtPeriodEnd:boolean;subscriptionLocked:boolean;packCents:number;proCents:number;fulfillmentEnabled:boolean;subscriptionsEnabled:boolean};
 const money=(n:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(n/100);
 export function BillingPanel({user,hotelId}:{user:User;hotelId:string}){
@@ -18,9 +18,10 @@ export function BillingPanel({user,hotelId}:{user:User;hotelId:string}){
   {error&&<p role="alert" className="text-red-700">{error}</p>}
   {data?.kind==='demo'&&<p>{data.message}</p>}
   {data?.kind==='live'&&<><p className="text-sm">{data.plan==='professional'?'Professional':'Essential'} · UTC month {data.month}{data.resetAt?' · Resets '+new Date(data.resetAt).toLocaleString():''} · {data.enforced?'AI credit metering enabled':'AI credit metering disabled'}</p>
+   {data.unlimited&&<p className="text-sm">Unlimited AI credits</p>}
    {!data.initialized?<p className="text-sm">No ledger initialized. Proposed allowance: {data.allowance.toLocaleString()}. Actual balance is not available until metering initializes the ledger.</p>:<>
     {data.projected&&<p className="text-sm">Projected after next ledger rollover; not yet persisted.</p>}
-    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">{[['Monthly allowance',data.allowance],['Included remaining',data.included],['Purchased remaining',data.purchased],['Pending reservations',data.pending]].map(([label,n])=><div key={label} className="border rounded-lg p-3"><p className="text-xs text-slate-600">{label}</p><p className="font-bold text-lg">{typeof n==='number'?n.toLocaleString():'Unavailable'}</p></div>)}</div>
+    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">{[['Monthly allowance',data.allowance],['Included remaining',data.included],['Complimentary remaining',data.complimentary],['Purchased remaining',data.purchased],['Pending reservations',data.pending]].map(([label,n])=><div key={label} className="border rounded-lg p-3"><p className="text-xs text-slate-600">{label}</p><p className="font-bold text-lg">{typeof n==='number'?n.toLocaleString():'Unavailable'}</p></div>)}</div>
    </>}
   </>}
   <div className="border-t pt-3 text-sm text-slate-600">AI credit purchases, upgrade pricing, usage history and billing portal will be available after payment verification. No card is required for this preview.</div>

@@ -25,7 +25,7 @@ export function creditStore(db:Firestore,hotelId:string){
     if(!h.exists||h.data()?.isDemo!==false||e.data()?.status!=='active'||!['hotel_admin','manager','associate'].includes(e.data()?.role))throw Error('Property access required');
     if(o.exists)throw Error('Operation already exists');
     const current=getState(b.data(),p.data(),c.data(),month);
-    const result=reserve(current);
+    const result=reserve(current,1,parsePropertyPolicy(p.data()).unlimited===true);
     tx.set(balance,result.state);tx.create(op,{kind:'reservation',...result.reservation,createdAtMs:now.getTime()});
     return result;
    });
@@ -38,7 +38,7 @@ export function creditStore(db:Firestore,hotelId:string){
     if(o.exists)throw Error('Operation already exists');
     const current=getState(b.data(),p.data(),c.data(),month);
     if(parsePropertyPolicy(p.data()).plan!==plan)throw Error('Plan policy mismatch');
-    const result=reserve(current,quantity);
+    const result=reserve(current,quantity,parsePropertyPolicy(p.data()).unlimited===true);
     tx.set(balance,result.state);tx.create(op,{kind:'reservation',...result.reservation});
     return result;
    });
