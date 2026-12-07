@@ -883,13 +883,19 @@ async function createApp() {
       const result=await db.runTransaction(async tx=>{
         const [h,e]=await Promise.all([tx.get(hotel),tx.get(hotel.collection('employees').doc(uid))]);
         if(!h.exists||e.data()?.status!=='active'||!['hotel_admin','manager','associate'].includes(e.data()?.role)||e.data()?.uid!==uid||e.data()?.hotelId!==hotelId)return null;
-        if(h.data()?.isDemo===true)return {kind:'demo',message:'Demo property. Live credit balances do not apply.'};
+        if(h.data()?.isDemo===true){
+          const canPreviewCheckout=hotelId==='demo_'+uid&&h.data()?.ownerUid===uid&&
+            e.data()?.role==='hotel_admin'&&uid===(process.env.RENTRACK_PLATFORM_OWNER_UID??'').trim()&&
+            verified.email?.toLowerCase()==='jumi@teamain.org'&&sandboxConfig(process.env)!==null;
+          return {kind:'demo',message:'Demo property. Live credit balances do not apply.',canPreviewCheckout};
+        }
         if(h.data()?.isDemo!==false)return null;
         const [b,p,c]=await Promise.all([tx.get(hotel.collection('credit_accounts').doc('current')),tx.get(hotel.collection('credit_accounts').doc('policy')),tx.get(db.collection('billing_config').doc('credit_catalog'))]);
         const enforced=isCreditMetered(process.env,hotelId);
         const freemiumPilot=isFreemiumPilot(process.env,hotelId);
         const now=new Date();
-        return {kind:'live',...billingSummary(b.data(),p.data(),c.data(),now,enforced),freemiumPilot,canInitialize:freemiumPilot&&h.data()?.ownerUid===uid&&e.data()?.role==='hotel_admin'&&!b.exists,resetAt:new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()+1,1)).toISOString(),canManageBilling:e.data()?.role==='hotel_admin'};
+        const catalog=parseCatalog(c.data());
+        return {kind:'live',planAllowances:{essential:catalog.essential,professional:catalog.professional},...billingSummary(b.data(),p.data(),c.data(),now,enforced),freemiumPilot,canInitialize:freemiumPilot&&h.data()?.ownerUid===uid&&e.data()?.role==='hotel_admin'&&!b.exists,resetAt:new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()+1,1)).toISOString(),canManageBilling:e.data()?.role==='hotel_admin'};
       },{readOnly:true});
       if(!result){res.sendStatus(403);return;}
       res.json(result);

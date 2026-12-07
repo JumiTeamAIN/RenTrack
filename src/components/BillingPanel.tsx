@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import type {User} from 'firebase/auth';
-type Live={kind:'live';month:string;initialized:boolean;plan:string;allowance:number;included:number|null;purchased:number|null;complimentary?:number|null;unlimited?:boolean;pending:number|null;enforced:boolean;projected?:boolean;resetAt?:string;freemiumPilot?:boolean;canInitialize?:boolean}|{kind:'demo';message:string};
+type Live={kind:'live';month:string;initialized:boolean;plan:string;allowance:number;included:number|null;purchased:number|null;complimentary?:number|null;unlimited?:boolean;pending:number|null;enforced:boolean;projected?:boolean;resetAt?:string;freemiumPilot?:boolean;canInitialize?:boolean;planAllowances?:{essential:number;professional:number}}|{kind:'demo';message:string;canPreviewCheckout?:boolean};
 type Sandbox={testMode:true;purchased:number;plan:string;included:number;status:string;periodEndMs:number|null;cancelAtPeriodEnd:boolean;subscriptionLocked:boolean;packCents:number;proCents:number;fulfillmentEnabled:boolean;subscriptionsEnabled:boolean};
 const money=(n:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(n/100);
 export function BillingPanel({user,hotelId}:{user:User;hotelId:string}){
@@ -36,7 +36,7 @@ export function BillingPanel({user,hotelId}:{user:User;hotelId:string}){
   <div className="flex flex-wrap justify-between gap-2 items-center"><h2 className="font-bold text-lg">Plans &amp; AI credits</h2><button disabled={busy} onClick={()=>void load()} className="border rounded-lg px-3 py-2">Load / refresh balance</button></div>
   <p className="text-sm text-slate-600">{data?.kind==='live'&&data.freemiumPilot?'No payment card is required. Manual entry remains available when AI credits run out.':'Billing preview. Purchases and subscription changes are not available yet.'}</p>
   {error&&<p role="alert" className="text-red-700">{error}</p>}
-  {data?.kind==='demo'&&<p>{data.message}</p>}
+  {data?.kind==='demo'&&<><p>{data.message}</p>{data.canPreviewCheckout&&<SandboxBillingPanel key={hotelId} user={user} customerPreview/>}</>}
   {data?.kind==='live'&&<><p className="text-sm">{data.plan==='professional'?'Professional':'Essential'} · UTC month {data.month}{data.resetAt?' · Resets '+new Date(data.resetAt).toLocaleString():''} · {data.enforced?'AI credit metering enabled':'AI credit metering disabled'}</p>
    {data.canInitialize&&<button disabled={busy} onClick={()=>void initialize()} className="bg-teal-800 text-white rounded-lg px-3 py-2">Set up AI credits</button>}
    {data.unlimited&&<p className="text-sm">Unlimited AI credits</p>}
@@ -45,11 +45,28 @@ export function BillingPanel({user,hotelId}:{user:User;hotelId:string}){
     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">{[['Monthly allowance',data.allowance],['Included remaining',data.included],['Complimentary remaining',data.complimentary],['Purchased remaining',data.purchased],['Pending reservations',data.pending]].map(([label,n])=><div key={label} className="border rounded-lg p-3"><p className="text-xs text-slate-600">{label}</p><p className="font-bold text-lg">{typeof n==='number'?n.toLocaleString():'Unavailable'}</p></div>)}</div>
    </>}
   </>}
-  <div className="border-t pt-3 text-sm text-slate-600">AI credit purchases, upgrade pricing, usage history and billing portal will be available after payment verification. No card is required for this preview.</div>
+  {data?.kind==='live'&&data.planAllowances&&<section aria-label="AI plans and credit packs" className="grid gap-3 sm:grid-cols-3">
+   <article className="rounded-lg border p-3"><h3 className="font-semibold">Essential</h3><p className="text-sm">{data.planAllowances.essential.toLocaleString()} AI credits per month on the standard allowance.</p></article>
+   <article className="rounded-lg border p-3"><h3 className="font-semibold">Professional</h3><p className="text-sm">{data.planAllowances.professional.toLocaleString()} AI credits per month on the standard allowance.</p><p className="mt-2 text-sm text-slate-600">Paid subscription coming soon.</p></article>
+   <article className="rounded-lg border p-3"><h3 className="font-semibold">100 AI credits</h3><p className="text-sm">One-time pack. Unused purchased credits carry over.</p><p className="mt-2 text-sm text-slate-600">Purchases coming soon.</p></article>
+  </section>}
  </section>;
 }
-export function SandboxBillingPanel({user}:{user:User}){
+export function SandboxBillingPanel({user,customerPreview=false}:{user:User;customerPreview?:boolean}){
  const [data,setData]=useState<Sandbox|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[attempt,setAttempt]=useState<{offer:'professional'|'credits100';id:string}|null>(null);
+ const [returned,setReturned]=useState<'complete'|'cancelled'|null>(null);
+ useEffect(()=>{
+  if(!customerPreview)return;
+  const url=new URL(window.location.href);
+  const result=url.searchParams.get('rentrack_sandbox');
+  if(result==='complete'||result==='cancelled'){
+   setReturned(result);
+   url.searchParams.delete('rentrack_sandbox');
+   window.history.replaceState(window.history.state,'',url);
+  }
+  void load();
+ // The preview is keyed to the selected demo workspace.
+ },[customerPreview,user.uid]);
  async function load(){
   setBusy(true);setMessage('');setData(null);
   try{const token=await user.getIdToken(true),res=await fetch('/api/billing/sandbox-summary',{headers:{Authorization:'Bearer '+token},cache:'no-store'});if(!res.ok)throw Error();setData(await res.json());}
@@ -63,8 +80,9 @@ export function SandboxBillingPanel({user}:{user:User}){
   catch{setMessage('Test checkout unavailable. Retry the same attempt; do not create a second subscription.');}finally{setBusy(false);}
  }
  return <section className="bg-white border border-amber-300 rounded-xl p-4 space-y-3">
- <div className="flex justify-between gap-2 items-center flex-wrap"><h2 className="font-bold text-lg">Stripe sandbox — owner test only</h2><button disabled={busy} onClick={()=>void load()} className="border rounded-lg px-3 py-2">Load / refresh test balance</button></div>
+ <div className="flex justify-between gap-2 items-center flex-wrap"><h2 className="font-bold text-lg">{customerPreview?'Test paid plans and credit packs':'Stripe sandbox — owner test only'}</h2><button disabled={busy} onClick={()=>void load()} className="border rounded-lg px-3 py-2">Load / refresh test balance</button></div>
  <p className="text-sm text-amber-800">Test payments only. These balances cannot be spent in live hotel operations. A successful redirect is not payment confirmation.</p>
+ {returned&&<p role="status">{returned==='complete'?'Checkout returned. Refresh to see the latest balance and subscription status after Stripe confirmation.':'Test checkout was cancelled. Refresh to check the current test status.'}</p>}
  {message&&<p role="status">{message}</p>}
  {data&&<><div className="grid sm:grid-cols-3 gap-2">{[['Test plan',data.plan],['Test included credits',data.included],['Test purchased credits',data.purchased]].map(([label,n])=><div key={label} className="border rounded-lg p-3"><p className="text-xs">{label}</p><p className="font-semibold">{n}</p></div>)}</div>
  <p className="text-sm">Subscription status: {data.status}{data.periodEndMs?' · Period ends '+new Date(data.periodEndMs).toLocaleString():''}{data.cancelAtPeriodEnd?' · Cancellation scheduled':''}</p>
