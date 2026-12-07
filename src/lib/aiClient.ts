@@ -62,12 +62,12 @@ async function assertAiQuota(hotel: HotelProperty, simulateOutage: boolean, idTo
   const monthKey = currentMonthKey();
   const currentUsage = hotel.aiUsageMonthKey === monthKey ? hotel.aiUsageCount : 0;
   if (hotel.aiMonthlyLimit > 0 && currentUsage >= hotel.aiMonthlyLimit) {
-    // Keep the legacy limit for existing properties and honor server-owned unlimited access.
+    // Server-metered freemium pilots and unlimited properties use the credit policy.
     const summary = await fetch('/api/billing/summary?hotelId='+encodeURIComponent(hotel.id), {
       headers: {Authorization: 'Bearer '+idToken},
       cache: 'no-store',
     }).then(response => response.ok ? response.json() : null).catch(() => null);
-    if(summary?.kind==='live'&&summary.unlimited===true)return;
+    if(summary?.kind==='live'&&(summary.unlimited===true||summary.freemiumPilot===true))return;
     throw new Error(
       `Monthly AI limit (${hotel.aiMonthlyLimit}) reached for this property. Manual entry remains fully operational.`
     );
