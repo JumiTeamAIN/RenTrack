@@ -856,11 +856,13 @@ async function createApp() {
       const db=getFirestore(adminApp,firestoreDatabaseId),hotel=db.collection('hotels').doc(hotelId);
       const result=await db.runTransaction(async tx=>{
         const [h,e]=await Promise.all([tx.get(hotel),tx.get(hotel.collection('employees').doc(uid))]);
-        if(!h.exists||e.data()?.status!=='active'||e.data()?.role!=='hotel_admin'||e.data()?.uid!==uid||e.data()?.hotelId!==hotelId)return null;
+        if(!h.exists||e.data()?.status!=='active'||!['hotel_admin','manager','associate'].includes(e.data()?.role)||e.data()?.uid!==uid||e.data()?.hotelId!==hotelId)return null;
         if(h.data()?.isDemo===true)return {kind:'demo',message:'Demo property. Live credit balances do not apply.'};
+        if(h.data()?.isDemo!==false)return null;
         const [b,p,c]=await Promise.all([tx.get(hotel.collection('credit_accounts').doc('current')),tx.get(hotel.collection('credit_accounts').doc('policy')),tx.get(db.collection('billing_config').doc('credit_catalog'))]);
         const enforced=process.env.RENTRACK_AI_CREDIT_ENFORCEMENT==='true'&&(process.env.RENTRACK_AI_CREDIT_PROPERTIES||'').split(',').map(x=>x.trim()).includes(hotelId);
-        return {kind:'live',...billingSummary(b.data(),p.data(),c.data(),new Date(),enforced)};
+        const now=new Date();
+        return {kind:'live',...billingSummary(b.data(),p.data(),c.data(),now,enforced),resetAt:new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()+1,1)).toISOString(),canManageBilling:e.data()?.role==='hotel_admin'};
       },{readOnly:true});
       if(!result){res.sendStatus(403);return;}
       res.json(result);
